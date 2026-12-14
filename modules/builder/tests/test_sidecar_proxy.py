@@ -168,6 +168,7 @@ public class Uri {
     public String getHost() { return uri.getHost(); }
     public int getPort() { return uri.getPort(); }
     public String getUserInfo() { return uri.getRawUserInfo(); }
+    public String getPath() { return uri.getPath(); }
     public String getEncodedPath() { return uri.getRawPath(); }
     public String getEncodedQuery() { return uri.getRawQuery(); }
 
@@ -259,6 +260,20 @@ public class WebResourceResponse {
 }
 """
 
+BUILD_CONFIG_SHIM = """package com.agy;
+
+public final class BuildConfig {
+    public static final int GATEWAY_PORT = 45160;
+}
+"""
+
+SYSTEM_GATEWAY_SERVER_SHIM = """package com.agy.gateway;
+
+public final class SystemGatewayServer {
+    public static int getActivePort() { return 45160; }
+}
+"""
+
 TEST_DRIVER_JAVA = """package com.agy.ui.webview;
 
 import android.net.Uri;
@@ -327,39 +342,37 @@ public final class LoopbackSidecarProxyTest {
         int enginePort = 45157;
         int sysGatewayPort = 45160;
 
-        LoopbackSidecarProxy proxy = new LoopbackSidecarProxy(enginePort, sysGatewayPort);
+        LoopbackSidecarProxy proxy = new LoopbackSidecarProxy();
 
-        // 1. Untracked port (dev server) is left untouched
+        // 1. Engine port and SystemGateway port are never captured or intercepted
         assertEquals(null, proxy.intercept(new SimpleReq(
-                "http://localhost:" + devPort + "/main.js", "GET", Collections.<String, String>emptyMap())),
-                "untracked dev port should return null");
-
-        // 2. Engine port and SystemGateway port are never captured or intercepted
-        assertEquals(null, proxy.intercept(new SimpleReq(
-                "http://127.0.0.1:" + enginePort + "/?token=evil", "GET", Collections.<String, String>emptyMap())),
+                "http://127.0.0.1:" + enginePort + "/?token=evil", "GET", Collections.<String, String>emptyMap()), enginePort),
                 "enginePort initial should return null");
         assertEquals(null, proxy.intercept(new SimpleReq(
-                "http://127.0.0.1:" + enginePort + "/styles.css", "GET", Collections.<String, String>emptyMap())),
+                "http://127.0.0.1:" + enginePort + "/styles.css", "GET", Collections.<String, String>emptyMap()), enginePort),
                 "enginePort follow-up should return null");
         assertEquals(null, proxy.intercept(new SimpleReq(
-                "http://127.0.0.1:" + sysGatewayPort + "/?token=evil", "GET", Collections.<String, String>emptyMap())),
+                "http://127.0.0.1:" + sysGatewayPort + "/?token=evil", "GET", Collections.<String, String>emptyMap()), enginePort),
                 "gatewayPort initial should return null");
         assertEquals(null, proxy.intercept(new SimpleReq(
-                "http://127.0.0.1:" + sysGatewayPort + "/gateway/status", "GET", Collections.<String, String>emptyMap())),
+                "http://127.0.0.1:" + sysGatewayPort + "/gateway/status", "GET", Collections.<String, String>emptyMap()), enginePort),
                 "gatewayPort follow-up should return null");
 
-        // 3. Initial sidecar navigation with URL-encoded token among multiple params captures token and returns null
+        // 2. Initial sidecar navigation with URL-encoded token among multiple params captures token and proxies 200 HTML
         WebResourceResponse initial = proxy.intercept(new SimpleReq(
                 "http://localhost:" + gwPort + "/?conversationId=conv-42&token=sec%2Bret%3D1",
-                "GET", Collections.<String, String>emptyMap()));
-        assertEquals(null, initial, "initial ?token= navigation should return null");
+                "GET", Collections.<String, String>emptyMap()), enginePort);
+        assertTrue(initial != null, "initial ?token= navigation should be proxied");
+        assertEquals(200, initial.getStatusCode(), "initial status");
+        assertEquals("text/html", initial.getMimeType(), "initial mime");
+        readAllAndClose(initial.getData());
 
-        // 4. HTTPS on same port is ignored
+        // 3. HTTPS on same port is ignored
         assertEquals(null, proxy.intercept(new SimpleReq(
-                "https://localhost:" + gwPort + "/styles.css", "GET", Collections.<String, String>emptyMap())),
+                "https://localhost:" + gwPort + "/styles.css", "GET", Collections.<String, String>emptyMap()), enginePort),
                 "https scheme should return null");
 
-        // 5. Authenticated CSS GET with conditional + Sec-Fetch-Site headers
+        // 4. Authenticated CSS GET with conditional + Sec-Fetch-Site headers
         Map<String, String> reqHeaders = new HashMap<>();
         reqHeaders.put("If-None-Match", "\\"etag-1\\"");
         reqHeaders.put("If-Modified-Since", "Wed, 21 Oct 2015 07:28:00 GMT");
@@ -368,7 +381,7 @@ public final class LoopbackSidecarProxyTest {
         reqHeaders.put("Accept", "text/css,*/*;q=0.1");
 
         WebResourceResponse cssResp = proxy.intercept(new SimpleReq(
-                "http://localhost:" + gwPort + "/styles.css", "GET", reqHeaders));
+                "http://localhost:" + gwPort + "/styles.css", "GET", reqHeaders), enginePort);
         assertTrue(cssResp != null, "CSS response must not be null");
         assertEquals(200, cssResp.getStatusCode(), "CSS status");
         assertEquals("OK", cssResp.getReasonPhrase(), "CSS reason");
@@ -377,9 +390,9 @@ public final class LoopbackSidecarProxyTest {
         String cssBody = new String(readAllAndClose(cssResp.getData()), StandardCharsets.UTF_8);
         assertEquals(".hidden { display: none !important; }\\n", cssBody, "CSS body");
 
-        // 6. Authenticated JS GET via 127.0.0.1
+        // 5. Authenticated JS GET via 127.0.0.1
         WebResourceResponse jsResp = proxy.intercept(new SimpleReq(
-                "http://127.0.0.1:" + gwPort + "/app.js", "GET", Collections.<String, String>emptyMap()));
+                "http://127.0.0.1:" + gwPort + "/app.js", "GET", Collections.<String, String>emptyMap()), enginePort);
         assertTrue(jsResp != null, "JS response must not be null");
         assertEquals(200, jsResp.getStatusCode(), "JS status");
         assertEquals("application/javascript", jsResp.getMimeType(), "JS mime");
@@ -387,9 +400,9 @@ public final class LoopbackSidecarProxyTest {
         String jsBody = new String(readAllAndClose(jsResp.getData()), StandardCharsets.UTF_8);
         assertEquals("console.log(\\"swarm loaded\\");\\n", jsBody, "JS body");
 
-        // 7. Binary asset (PNG) keeps encoding == null
+        // 6. Binary asset (PNG) keeps encoding == null
         WebResourceResponse pngResp = proxy.intercept(new SimpleReq(
-                "http://localhost:" + gwPort + "/logo.png", "GET", Collections.<String, String>emptyMap()));
+                "http://localhost:" + gwPort + "/logo.png", "GET", Collections.<String, String>emptyMap()), enginePort);
         assertTrue(pngResp != null, "PNG response must not be null");
         assertEquals(200, pngResp.getStatusCode(), "PNG status");
         assertEquals("image/png", pngResp.getMimeType(), "PNG mime");
@@ -398,9 +411,9 @@ public final class LoopbackSidecarProxyTest {
         assertTrue(Arrays.equals(new byte[]{(byte)0x89, 'P', 'N', 'G', '\\r', '\\n', 0x1a, '\\n', 0, 1, 2, 3}, pngBytes),
                 "PNG bytes mismatch");
 
-        // 8. Missing Content-Type falls back to MimeTypes.getMimeType
+        // 7. Missing Content-Type falls back to MimeTypes.getMimeType
         WebResourceResponse fallbackResp = proxy.intercept(new SimpleReq(
-                "http://localhost:" + gwPort + "/empty-ct.css", "GET", Collections.<String, String>emptyMap()));
+                "http://localhost:" + gwPort + "/empty-ct.css", "GET", Collections.<String, String>emptyMap()), enginePort);
         assertTrue(fallbackResp != null, "fallback CT response must not be null");
         assertEquals("text/css", fallbackResp.getMimeType(), "fallback CSS mime");
         assertEquals("UTF-8", fallbackResp.getEncoding(), "fallback CSS encoding");
@@ -408,9 +421,9 @@ public final class LoopbackSidecarProxyTest {
                 new String(readAllAndClose(fallbackResp.getData()), StandardCharsets.UTF_8),
                 "fallback CSS body");
 
-        // 9. Error stream (>= 400) works cleanly
+        // 8. Error stream (>= 400) works cleanly
         WebResourceResponse errResp = proxy.intercept(new SimpleReq(
-                "http://localhost:" + gwPort + "/error-check", "GET", Collections.<String, String>emptyMap()));
+                "http://localhost:" + gwPort + "/error-check", "GET", Collections.<String, String>emptyMap()), enginePort);
         assertTrue(errResp != null, "404 response must not be null");
         assertEquals(404, errResp.getStatusCode(), "404 status");
         assertEquals("Not Found", errResp.getReasonPhrase(), "404 reason");
@@ -419,19 +432,26 @@ public final class LoopbackSidecarProxyTest {
                 new String(readAllAndClose(errResp.getData()), StandardCharsets.UTF_8),
                 "404 error body");
 
-        // 10. HEAD request returns headers with empty stream
+        // 9. HEAD request returns headers with empty stream
         WebResourceResponse headResp = proxy.intercept(new SimpleReq(
-                "http://localhost:" + gwPort + "/styles.css", "HEAD", Collections.<String, String>emptyMap()));
+                "http://localhost:" + gwPort + "/styles.css", "HEAD", Collections.<String, String>emptyMap()), enginePort);
         assertTrue(headResp != null, "HEAD response must not be null");
         assertEquals(200, headResp.getStatusCode(), "HEAD status");
         assertEquals("text/css", headResp.getMimeType(), "HEAD mime");
         assertEquals(0, readAllAndClose(headResp.getData()).length, "HEAD body length");
 
-        // 11. POST request is untouched
+        // 10. POST request is untouched
         assertEquals(null, proxy.intercept(new SimpleReq(
                 "http://localhost:" + gwPort + "/_sidecar/get-conversation-metadata",
-                "POST", Collections.<String, String>emptyMap())),
+                "POST", Collections.<String, String>emptyMap()), enginePort),
                 "POST must return null");
+
+        // 11. Untracked loopback port is still proxied safely (no token leaked)
+        WebResourceResponse devResp = proxy.intercept(new SimpleReq(
+                "http://localhost:" + devPort + "/styles.css", "GET", Collections.<String, String>emptyMap()), enginePort);
+        assertTrue(devResp != null, "dev port response must not be null");
+        assertEquals(401, devResp.getStatusCode(), "untracked dev port should not receive gw token");
+        readAllAndClose(devResp.getData());
 
         // 12. Redactor strips token query from logs
         String redacted = SensitiveDataRedactor.safeUrl(
@@ -489,6 +509,8 @@ class TestLoopbackSidecarProxy(unittest.TestCase):
                 self._write_java("android/util/Log.java", LOG_SHIM),
                 self._write_java("android/webkit/WebResourceRequest.java", WEB_RESOURCE_REQUEST_SHIM),
                 self._write_java("android/webkit/WebResourceResponse.java", WEB_RESOURCE_RESPONSE_SHIM),
+                self._write_java("com/agy/BuildConfig.java", BUILD_CONFIG_SHIM),
+                self._write_java("com/agy/gateway/SystemGatewayServer.java", SYSTEM_GATEWAY_SERVER_SHIM),
                 self._write_java("com/agy/ui/webview/LoopbackSidecarProxyTest.java", TEST_DRIVER_JAVA),
             ]
             app_files = [

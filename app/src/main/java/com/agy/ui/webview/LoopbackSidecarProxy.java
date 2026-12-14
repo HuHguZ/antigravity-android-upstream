@@ -225,7 +225,9 @@ public final class LoopbackSidecarProxy {
                     || "Host".equalsIgnoreCase(key)
                     || "Connection".equalsIgnoreCase(key)
                     || "Accept-Encoding".equalsIgnoreCase(key)
-                    || "Content-Length".equalsIgnoreCase(key)) {
+                    || "Content-Length".equalsIgnoreCase(key)
+                    || "If-None-Match".equalsIgnoreCase(key)
+                    || "If-Modified-Since".equalsIgnoreCase(key)) {
                 continue;
             }
             conn.setRequestProperty(key, val);
