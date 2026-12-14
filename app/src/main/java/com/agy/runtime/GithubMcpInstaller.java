@@ -58,9 +58,6 @@ public final class GithubMcpInstaller {
             return;
         }
         final File prefix = EnvPaths.prefix(appContext);
-        if (isInstalled(prefix)) {
-            return;
-        }
         if (!INSTALLING.compareAndSet(false, true)) {
             Log.d(TAG, "github-mcp-server install already in progress");
             return;
@@ -81,11 +78,15 @@ public final class GithubMcpInstaller {
         thread.start();
     }
 
+    private static final byte[] RESOLV_TARGET = "/etc/resolv.conf".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    private static final byte[] RESOLV_REPLACEMENT = "etc//resolv.conf".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+
     public static boolean installSync(File prefix) {
         if (prefix == null) {
             return false;
         }
         if (isInstalled(prefix)) {
+            patchResolvConfIfNeeded(binaryFile(prefix));
             return true;
         }
 
@@ -131,6 +132,7 @@ public final class GithubMcpInstaller {
             }
 
             copyFile(extracted, staging);
+            patchResolvConfIfNeeded(staging);
             setExecutable(staging);
 
             if (!staging.renameTo(target)) {
@@ -149,6 +151,61 @@ public final class GithubMcpInstaller {
             IoUtil.deleteQuietly(archive);
             IoUtil.deleteQuietly(staging);
             deleteRecursive(extractDir);
+        }
+    }
+
+    /**
+     * Redirects Go's hardcoded "/etc/resolv.conf" (missing on Android -> [::1]:53)
+     * to the relative "etc//resolv.conf" (same 16-byte length) maintained by
+     * {@link NetworkConfigWriter} under {@code $HOME/etc/resolv.conf}.
+     */
+    public static boolean patchResolvConfIfNeeded(File binary) {
+        if (binary == null || !binary.isFile() || binary.length() < RESOLV_TARGET.length) {
+            return false;
+        }
+        try {
+            byte[] data;
+            try (FileInputStream in = new FileInputStream(binary)) {
+                data = IoUtil.readAllBytes(in);
+            }
+            int count = 0;
+            for (int i = 0; i <= data.length - RESOLV_TARGET.length; i++) {
+                boolean match = true;
+                for (int j = 0; j < RESOLV_TARGET.length; j++) {
+                    if (data[i + j] != RESOLV_TARGET[j]) {
+                        match = false;
+                        break;
+                    }
+                }
+                if (match) {
+                    System.arraycopy(RESOLV_REPLACEMENT, 0, data, i, RESOLV_REPLACEMENT.length);
+                    count++;
+                    i += RESOLV_TARGET.length - 1;
+                }
+            }
+            if (count == 0) {
+                return false;
+            }
+            File tmp = new File(binary.getParentFile(), "." + binary.getName() + ".resolv.tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(data);
+                out.flush();
+                out.getFD().sync();
+            }
+            setExecutable(tmp);
+            if (!tmp.renameTo(binary)) {
+                if (!binary.delete() || !tmp.renameTo(binary)) {
+                    IoUtil.deleteQuietly(tmp);
+                    Log.w(TAG, "failed replacing patched binary at " + binary);
+                    return false;
+                }
+            }
+            setExecutable(binary);
+            Log.i(TAG, "patched " + count + " /etc/resolv.conf reference(s) -> etc//resolv.conf in " + binary);
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "failed patching resolv.conf in " + binary + ": " + e.getMessage());
+            return false;
         }
     }
 
