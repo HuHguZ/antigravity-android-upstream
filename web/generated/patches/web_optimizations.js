@@ -115,9 +115,14 @@ function installFocusGuard(win, documentRef) {
       '[data-testid="sidebar-popover-backdrop"],' +
       '[role="navigation"], [role="menu"], [role="menuitem"],' +
       '[role="menuitemradio"], [role="menuitemcheckbox"],' +
-      '[role="listbox"], [role="option"], [role="dialog"]';
+      '[role="listbox"], [role="option"], [role="dialog"], [role="alertdialog"],' +
+      '[data-testid*="approval"], [data-testid*="permission"],' +
+      '[data-testid*="confirm"], [data-testid*="ask-question"],' +
+      '[data-testid*="interaction"]';
 
     var INPUT_SELECTOR = '[data-lexical-editor="true"], [contenteditable="true"], textarea, input';
+    var ACTION_BUTTON_RE =
+      /^(approve|allow|always allow|allow once|allow this|deny|reject|decline|accept|confirm|run|proceed|continue|skip|cancel|dismiss|close)(\b|$)/i;
 
     var recordTap = function (ev) {
       if (ev && ev.target && !ev.__agTouchSynthetic) {
@@ -130,6 +135,17 @@ function installFocusGuard(win, documentRef) {
             lastPopupTapTime = Date.now();
             lastPopupElement = popup;
             return;
+          }
+          var btn = el.closest('button, [role="button"]');
+          if (btn) {
+            var label = ((btn.getAttribute && btn.getAttribute('aria-label')) || btn.textContent || '')
+              .trim()
+              .replace(/\s+/g, ' ');
+            if (label && ACTION_BUTTON_RE.test(label)) {
+              lastPopupTapTime = Date.now();
+              lastPopupElement = btn;
+              return;
+            }
           }
         }
         lastPopupTapTime = 0;
@@ -153,8 +169,8 @@ function installFocusGuard(win, documentRef) {
           if (!hasAnyUserTap) {
             return;
           }
-          // Block restoreFocus back to chat composer right after tapping inside/dismissing a popup/menu/sidebar
-          if (lastPopupTapTime && (Date.now() - lastPopupTapTime) < 700) {
+          // Block restoreFocus back to chat composer right after tapping inside/dismissing a popup/menu/dialog/approval
+          if (lastPopupTapTime && (Date.now() - lastPopupTapTime) < 1200) {
             var samePopupDialog = lastPopupElement && lastPopupElement.contains && lastPopupElement.contains(this);
             if (!samePopupDialog) {
               return;
@@ -386,6 +402,12 @@ function installStyles(documentRef) {
       /* Remove Prism syntax-highlighting text-shadow on every code token (jetbox.css:35,240) */
       'code[class*="language-"], pre[class*="language-"], code[class*="language-"] *, pre[class*="language-"] * {',
       '  text-shadow: none !important;',
+      '}',
+
+      /* Keep Customizations MCP server row action menu (Restart/Disable/Delete) visible on touch */
+      '[data-testid="mcp-server-row"] .opacity-0.pointer-events-none {',
+      '  opacity: 1 !important;',
+      '  pointer-events: auto !important;',
       '}'
     ].join('\n');
 

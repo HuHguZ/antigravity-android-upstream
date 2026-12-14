@@ -95,9 +95,10 @@ public final class OnboardingSeeder {
         String prefixPath = prefix.getAbsolutePath();
         String runtimeBinPath = runtimeBin.getAbsolutePath();
 
+        boolean needsGithubMcpBinary = false;
         for (File target : targets) {
             try {
-                mergeBundledMcpServers(
+                needsGithubMcpBinary |= mergeBundledMcpServers(
                         target,
                         androidMcpBridge.getAbsolutePath(),
                         browserMcpBridge.getAbsolutePath(),
@@ -108,18 +109,21 @@ public final class OnboardingSeeder {
                 Log.w(TAG, "failed seeding mcp_config at " + target + ": " + e.getMessage());
             }
         }
+        if (needsGithubMcpBinary) {
+            GithubMcpInstaller.installInBackground(appContext);
+        }
     }
 
-    private static void mergeBundledMcpServers(File target,
-                                               String androidMcpCmd,
-                                               String browserMcpCmd,
-                                               String homePath,
-                                               String prefixPath,
-                                               String runtimeBinPath) throws Exception {
+    private static boolean mergeBundledMcpServers(File target,
+                                                  String androidMcpCmd,
+                                                  String browserMcpCmd,
+                                                  String homePath,
+                                                  String prefixPath,
+                                                  String runtimeBinPath) throws Exception {
         File parent = target.getParentFile();
         if (parent != null && !parent.exists() && !parent.mkdirs()) {
             Log.w(TAG, "cannot create mcp_config parent dir: " + parent);
-            return;
+            return false;
         }
 
         JSONObject root;
@@ -135,7 +139,7 @@ public final class OnboardingSeeder {
                     root = new JSONObject(existingText);
                 } catch (Exception parseErr) {
                     Log.w(TAG, "leaving invalid user mcp_config.json untouched: " + target);
-                    return;
+                    return false;
                 }
             }
         } else {
@@ -166,13 +170,19 @@ public final class OnboardingSeeder {
                 prefixPath,
                 runtimeBinPath);
 
+        McpConfigNormalizer.Result norm = McpConfigNormalizer.normalizeObject(
+                root, homePath, prefixPath, runtimeBinPath);
+        changed |= norm.changed;
+
         if (!changed) {
             Log.d(TAG, "bundled MCP servers already current in " + target);
-            return;
+            return norm.needsGithubMcpBinary;
         }
 
         AtomicFileWriter.writeText(target, root.toString(2) + "\n");
-        Log.i(TAG, "seeded/updated bundled MCP servers in " + target);
+        Log.i(TAG, "seeded/updated bundled MCP servers in " + target
+                + (norm.migratedCount > 0 ? " (migrated=" + norm.migratedCount + ")" : ""));
+        return norm.needsGithubMcpBinary;
     }
 
     private static boolean ensureMcpServerEntry(JSONObject mcpServers,

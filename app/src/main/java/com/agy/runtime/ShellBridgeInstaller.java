@@ -298,7 +298,13 @@ public final class ShellBridgeInstaller {
         sb.append("export GIT_EXEC_PATH=\"$PREFIX/libexec/git-core\"\n");
         sb.append("export PAGER=\"cat\"\n");
         sb.append("if [ -x \"$PREFIX/bin/").append(target).append("\" ]; then\n");
-        sb.append("  exec \"$PREFIX/bin/").append(target).append("\" \"$@\"\n");
+        if ("bash".equals(target)) {
+            // Termux's prebuilt bash binary hardcodes /data/data/com.termux/files/usr/etc/{profile,bash.bashrc},
+            // which fails with EACCES on Android under a different application id.
+            sb.append("  exec \"$PREFIX/bin/bash\" --noprofile --norc \"$@\"\n");
+        } else {
+            sb.append("  exec \"$PREFIX/bin/").append(target).append("\" \"$@\"\n");
+        }
         sb.append("else\n");
         sb.append("  exec /system/bin/sh \"$@\"\n");
         sb.append("fi\n");
@@ -341,6 +347,15 @@ public final class ShellBridgeInstaller {
         sb.append("  exec \"$PREFIX/bin/node\" \"$@\"\n");
         sb.append("}\n");
         sb.append("\n");
+        sb.append("node_is_runnable() {\n");
+        sb.append("  [ -x \"$PREFIX/bin/node\" ] || return 1\n");
+        sb.append("  (\n");
+        sb.append("    export LD_LIBRARY_PATH=\"$PREFIX/lib\"\n");
+        sb.append("    unset LD_PRELOAD\n");
+        sb.append("    \"$PREFIX/bin/node\" -e \"\" >/dev/null 2>&1\n");
+        sb.append("  )\n");
+        sb.append("}\n");
+        sb.append("\n");
         sb.append("notify_status() {\n");
         sb.append("  TITLE=\"$1\"\n");
         sb.append("  MSG=\"$2\"\n");
@@ -379,7 +394,7 @@ public final class ShellBridgeInstaller {
         sb.append("  fi\n");
         sb.append("}\n");
         sb.append("\n");
-        sb.append("if [ -x \"$PREFIX/bin/node\" ]; then\n");
+        sb.append("if node_is_runnable; then\n");
         sb.append("  run_node \"$@\"\n");
         sb.append("fi\n");
         sb.append("\n");
@@ -391,7 +406,7 @@ public final class ShellBridgeInstaller {
         sb.append("# Wait briefly if env prefix is still extracting on first launch\n");
         sb.append("PKG_WAIT=0\n");
         sb.append("while [ ! -x \"$PREFIX/bin/pkg\" ] && [ \"$PKG_WAIT\" -lt 15 ]; do\n");
-        sb.append("  [ -x \"$PREFIX/bin/node\" ] && run_node \"$@\"\n");
+        sb.append("  node_is_runnable && run_node \"$@\"\n");
         sb.append("  sleep 1\n");
         sb.append("  PKG_WAIT=$((PKG_WAIT + 1))\n");
         sb.append("done\n");
@@ -407,7 +422,7 @@ public final class ShellBridgeInstaller {
         sb.append("if mkdir \"$LOCK_DIR\" 2>/dev/null; then\n");
         sb.append("  echo \"$$\" > \"$LOCK_DIR/pid\" 2>/dev/null || true\n");
         sb.append("  trap 'rm -rf \"$LOCK_DIR\" 2>/dev/null || true' EXIT INT TERM\n");
-        sb.append("  if [ ! -x \"$PREFIX/bin/node\" ] && [ -x \"$PREFIX/bin/pkg\" ]; then\n");
+        sb.append("  if ! node_is_runnable && [ -x \"$PREFIX/bin/pkg\" ]; then\n");
         sb.append("    notify_status \"Setting up Swarm UI\" \"Installing Node.js runtime...\"\n");
         sb.append("    (\n");
         sb.append("      export HOME=\"$HOME_DIR/home\"\n");
@@ -425,12 +440,12 @@ public final class ShellBridgeInstaller {
         sb.append("      export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n");
         sb.append("      export LANG=\"C.UTF-8\"\n");
         sb.append("      printf '[%s] on-demand nodejs bootstrap started\\n' \"$(date +%s 2>/dev/null || echo 0)\" >> \"$LOG_FILE\" 2>&1\n");
-        sb.append("      \"$PREFIX/bin/pkg\" update >> \"$LOG_FILE\" 2>&1 && \"$PREFIX/bin/pkg\" install nodejs >> \"$LOG_FILE\" 2>&1\n");
+        sb.append("      \"$PREFIX/bin/pkg\" update >> \"$LOG_FILE\" 2>&1 && \"$PREFIX/bin/pkg\" install openssl nodejs >> \"$LOG_FILE\" 2>&1\n");
         sb.append("    ) || true\n");
-        sb.append("    if [ -x \"$PREFIX/bin/node\" ]; then\n");
+        sb.append("    if node_is_runnable; then\n");
         sb.append("      notify_status \"Swarm UI Ready\" \"Node.js runtime installed.\"\n");
         sb.append("    else\n");
-        sb.append("      notify_status \"Swarm UI Setup Failed\" \"Could not install nodejs. Check network or run: pkg install nodejs\"\n");
+        sb.append("      notify_status \"Swarm UI Setup Failed\" \"Could not install nodejs/openssl. Check network or run: pkg install openssl nodejs\"\n");
         sb.append("    fi\n");
         sb.append("  fi\n");
         sb.append("  rm -rf \"$LOCK_DIR\" 2>/dev/null || true\n");
@@ -438,16 +453,16 @@ public final class ShellBridgeInstaller {
         sb.append("else\n");
         sb.append("  WAITED=0\n");
         sb.append("  while [ -d \"$LOCK_DIR\" ] && [ \"$WAITED\" -lt 120 ]; do\n");
-        sb.append("    [ -x \"$PREFIX/bin/node\" ] && break\n");
+        sb.append("    node_is_runnable && break\n");
         sb.append("    sleep 1\n");
         sb.append("    WAITED=$((WAITED + 1))\n");
         sb.append("  done\n");
         sb.append("fi\n");
         sb.append("\n");
-        sb.append("if [ -x \"$PREFIX/bin/node\" ]; then\n");
+        sb.append("if node_is_runnable; then\n");
         sb.append("  run_node \"$@\"\n");
         sb.append("fi\n");
-        sb.append("echo \"agy node bridge: $PREFIX/bin/node not installed (see $LOG_FILE)\" >&2\n");
+        sb.append("echo \"agy node bridge: $PREFIX/bin/node missing or failed to link (see $LOG_FILE)\" >&2\n");
         sb.append("exit 127\n");
         writeScript(bridge, sb.toString());
     }

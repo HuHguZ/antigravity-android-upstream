@@ -34,8 +34,11 @@ public final class EnvInstallScheduler {
                     boolean fresh = EnvInstaller.install(rm.appContext());
                     EnvBundleManifest manifest = EnvBundleManifest.load(rm.appContext().getAssets());
                     List<String> seedPackages = new ArrayList<>(manifest.seedPackages);
-                    // Ensure Node.js is bootstrapped in the background for built-in sidecars
-                    // (e.g. swarm_board) even on existing installs upgraded in-place.
+                    // Ensure OpenSSL 4 + Node.js are bootstrapped in the background for built-in
+                    // sidecars (e.g. swarm_board) even on existing installs upgraded in-place.
+                    if (!seedPackages.contains("openssl")) {
+                        seedPackages.add("openssl");
+                    }
                     if (!seedPackages.contains("nodejs") && !seedPackages.contains("nodejs-lts")) {
                         seedPackages.add("nodejs");
                     }

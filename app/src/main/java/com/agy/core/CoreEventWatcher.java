@@ -81,10 +81,14 @@ public final class CoreEventWatcher {
             String lower = safeLine.toLowerCase(Locale.US);
 
             // 1. Fatal errors (highest priority)
-            if (lower.contains("panic:")
+            // Ignore benign liblse_compat startup banner ("installing kernel SIGILL handler")
+            boolean isBenignLseInit = lower.contains("[lse_compat]")
+                    && (lower.contains("init:") || lower.contains("installing kernel sigill handler"));
+            if (!isBenignLseInit
+                    && (lower.contains("panic:")
                     || lower.contains("fatal error:")
                     || lower.contains("sigsegv")
-                    || lower.contains("sigill")) {
+                    || lower.contains("sigill"))) {
                 handleFatalError(safeLine);
                 return;
             }

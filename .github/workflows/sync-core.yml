@@ -1,9 +1,6 @@
 name: Sync Core Binary
 
 on:
-  push:
-    paths:
-      - ".github/workflows/sync-core.yml"
   workflow_dispatch:
     inputs:
       version:

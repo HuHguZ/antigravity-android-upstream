@@ -457,7 +457,32 @@ function createMockDom() {
   assert.equal(tab.ansi, '\t');
   const up = windowObj.__agExtraKey('ArrowUp', false);
   assert.equal(up.ansi, '\x1b[A');
-  assert.deepEqual(receivedInput, ['\x03', '\x04', '\x1a', '\x0c', '\x1b', '\t', '\x1b[A']);
+  const home = windowObj.__agExtraKey('Home', false);
+  assert.equal(home.ansi, '\x1b[H');
+  const end = windowObj.__agExtraKey('End', false);
+  assert.equal(end.ansi, '\x1b[F');
+  const pgup = windowObj.__agExtraKey('PageUp', false);
+  assert.equal(pgup.ansi, '\x1b[5~');
+  const pgdn = windowObj.__agExtraKey('PageDown', false);
+  assert.equal(pgdn.ansi, '\x1b[6~');
+  const altB = windowObj.__agExtraKey('b', false, true);
+  assert.equal(altB.alt, true);
+  assert.equal(altB.ansi, '\x1bb');
+  const altLeft = windowObj.__agExtraKey('ArrowLeft', false, true);
+  assert.equal(altLeft.alt, true);
+  assert.equal(altLeft.ansi, '\x1b[1;3D');
+  const ctrlRight = windowObj.__agExtraKey('ArrowRight', true, false);
+  assert.equal(ctrlRight.ctrl, true);
+  assert.equal(ctrlRight.ansi, '\x1b[1;5C');
+  const ctrlAltRight = windowObj.__agExtraKey('ArrowRight', true, true);
+  assert.equal(ctrlAltRight.ctrl, true);
+  assert.equal(ctrlAltRight.alt, true);
+  assert.equal(ctrlAltRight.ansi, '\x1b[1;7C');
+  assert.deepEqual(receivedInput, [
+    '\x03', '\x04', '\x1a', '\x0c', '\x1b', '\t', '\x1b[A',
+    '\x1b[H', '\x1b[F', '\x1b[5~', '\x1b[6~',
+    '\x1bb', '\x1b[1;3D', '\x1b[1;5C', '\x1b[1;7C'
+  ]);
 
   // Verify no duplicate input when xterm consumes keydown via preventDefault()
   receivedInput.length = 0;

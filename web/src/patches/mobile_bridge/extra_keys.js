@@ -63,16 +63,35 @@ function normalizeExtraKeyName(rawKey) {
   return s;
 }
 
-function resolveKeyMeta(key, ctrl) {
+function resolveKeyMeta(key, ctrl, alt) {
+  var isCtrl = !!ctrl;
+  var isAlt = !!alt;
   if (Object.prototype.hasOwnProperty.call(SPECIAL_KEY_META, key)) {
     var sp = SPECIAL_KEY_META[key];
+    var ansi = sp.ansi;
+    var modCode = (isCtrl && isAlt) ? 7 : (isCtrl ? 5 : (isAlt ? 3 : 0));
+    if (modCode > 0) {
+      if (key === 'ArrowUp') ansi = '\x1b[1;' + modCode + 'A';
+      else if (key === 'ArrowDown') ansi = '\x1b[1;' + modCode + 'B';
+      else if (key === 'ArrowRight') ansi = '\x1b[1;' + modCode + 'C';
+      else if (key === 'ArrowLeft') ansi = '\x1b[1;' + modCode + 'D';
+      else if (key === 'Home') ansi = '\x1b[1;' + modCode + 'H';
+      else if (key === 'End') ansi = '\x1b[1;' + modCode + 'F';
+      else if (key === 'PageUp') ansi = '\x1b[5;' + modCode + '~';
+      else if (key === 'PageDown') ansi = '\x1b[6;' + modCode + '~';
+      else if (key === 'Delete') ansi = '\x1b[3;' + modCode + '~';
+      else if (isAlt && key === 'Backspace') ansi = '\x1b\x7f';
+      else if (isAlt && key === 'Tab') ansi = '\x1b\t';
+      else if (isAlt && key === 'Enter') ansi = '\x1b\r';
+    }
     return {
       key: key,
       code: sp.code,
       keyCode: sp.keyCode,
       shiftKey: false,
-      ctrlKey: !!ctrl,
-      ansi: sp.ansi,
+      ctrlKey: isCtrl,
+      altKey: isAlt,
+      ansi: ansi,
       isPrintable: false
     };
   }
@@ -80,7 +99,7 @@ function resolveKeyMeta(key, ctrl) {
   var ch = key.length === 1 ? key : key.charAt(0);
   var upperCode = ch.toUpperCase().charCodeAt(0);
   var ctrlAnsi = null;
-  if (ctrl) {
+  if (isCtrl) {
     if (upperCode >= 65 && upperCode <= 90) {
       // Ctrl+A..Z -> \x01..\x1a (Ctrl+C=\x03, Ctrl+D=\x04, Ctrl+L=\x0c, Ctrl+Z=\x1a)
       ctrlAnsi = String.fromCharCode(upperCode - 64);
@@ -101,15 +120,20 @@ function resolveKeyMeta(key, ctrl) {
   var code = mapped ? mapped.code : (upperCode >= 65 && upperCode <= 90 ? ('Key' + ch.toUpperCase()) : '');
   var keyCode = mapped ? mapped.keyCode : upperCode;
   var shiftKey = mapped ? !!mapped.shiftKey : (ch !== ch.toLowerCase() && ch === ch.toUpperCase());
+  var finalAnsi = isCtrl ? (ctrlAnsi || ch) : ch;
+  if (isAlt) {
+    finalAnsi = '\x1b' + finalAnsi;
+  }
 
   return {
     key: ch,
     code: code,
     keyCode: keyCode,
     shiftKey: shiftKey,
-    ctrlKey: !!ctrl,
-    ansi: ctrl ? (ctrlAnsi || ch) : ch,
-    isPrintable: !ctrl && ch.length === 1
+    ctrlKey: isCtrl,
+    altKey: isAlt,
+    ansi: finalAnsi,
+    isPrintable: !isCtrl && !isAlt && ch.length === 1
   };
 }
 
@@ -121,7 +145,7 @@ function buildKeyboardEvent(type, meta) {
     which: meta.keyCode || 0,
     ctrlKey: !!meta.ctrlKey,
     shiftKey: !!meta.shiftKey,
-    altKey: false,
+    altKey: !!meta.altKey,
     metaKey: false,
     bubbles: true,
     cancelable: true,
@@ -199,7 +223,7 @@ function sendToTerminal(textarea, meta) {
     textarea.dispatchEvent(buildKeyboardEvent('keyup', meta));
   } catch (_) {}
 
-  return { ok: true, target: 'terminal', key: meta.key, ctrl: meta.ctrlKey, ansi: meta.ansi };
+  return { ok: true, target: 'terminal', key: meta.key, ctrl: meta.ctrlKey, alt: meta.altKey, ansi: meta.ansi };
 }
 
 function sendToChatOrDocument(meta) {
@@ -224,21 +248,21 @@ function sendToChatOrDocument(meta) {
     if (meta.key === 'Escape' && notCancelled && doc) {
       try { doc.dispatchEvent(buildKeyboardEvent('keydown', meta)); } catch (_) {}
     }
-    return { ok: true, target: 'composer', key: meta.key, ctrl: meta.ctrlKey };
+    return { ok: true, target: 'composer', key: meta.key, ctrl: meta.ctrlKey, alt: meta.altKey };
   }
 
   var docDown = buildKeyboardEvent('keydown', meta);
   target.dispatchEvent(docDown);
   try { target.dispatchEvent(buildKeyboardEvent('keyup', meta)); } catch (_) {}
-  return { ok: true, target: 'document', key: meta.key, ctrl: meta.ctrlKey };
+  return { ok: true, target: 'document', key: meta.key, ctrl: meta.ctrlKey, alt: meta.altKey };
 }
 
-function dispatchExtraKey(rawKey, ctrl) {
+function dispatchExtraKey(rawKey, ctrl, alt) {
   var key = normalizeExtraKeyName(rawKey);
   if (!key) return { ok: false, reason: 'empty_key' };
   state.extraKeyDispatches++;
 
-  var meta = resolveKeyMeta(key, !!ctrl);
+  var meta = resolveKeyMeta(key, !!ctrl, !!alt);
   var terminalTextarea = findActiveTerminalTextarea();
   if (terminalTextarea) {
     return sendToTerminal(terminalTextarea, meta);

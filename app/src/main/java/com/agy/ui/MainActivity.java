@@ -182,8 +182,8 @@ public class MainActivity extends Activity
         extraKeysBar.setVisibility(ExtraKeysBarView.isVisiblePref(this) ? View.VISIBLE : View.GONE);
         extraKeysBar.setListener(new ExtraKeysBarView.Listener() {
             @Override
-            public void onKeyPressed(String key, boolean ctrlActive) {
-                dispatchExtraKeyToJs(key, ctrlActive);
+            public void onKeyPressed(String key, boolean ctrlActive, boolean altActive) {
+                dispatchExtraKeyToJs(key, ctrlActive, altActive);
             }
 
             @Override
@@ -405,13 +405,14 @@ public class MainActivity extends Activity
         webView.evaluateJavascript(js, null);
     }
 
-    private void dispatchExtraKeyToJs(String key, boolean ctrlActive) {
+    private void dispatchExtraKeyToJs(String key, boolean ctrlActive, boolean altActive) {
         WebView wv = webViewHost != null ? webViewHost.getWebView() : null;
         if (wv == null) {
             return;
         }
         String js = "window.__agExtraKey && window.__agExtraKey("
-                + JSONObject.quote(key) + ", " + (ctrlActive ? "true" : "false") + ");";
+                + JSONObject.quote(key) + ", " + (ctrlActive ? "true" : "false")
+                + ", " + (altActive ? "true" : "false") + ");";
         wv.evaluateJavascript(js, null);
     }
 

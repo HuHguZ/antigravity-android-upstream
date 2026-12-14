@@ -152,6 +152,39 @@ def _apply_pr34_verified_hunks(content):
             content = content[: m.start()] + repl + content[m.end() :]
             applied.append("themeModeProvider")
 
+    # 5. Disable terminal sandbox on Android (core launched via libloader.so cannot fork/exec
+    #    /proc/self/exe with Linux namespace sandbox flags -> EINVAL).
+    sandbox_pat = re.compile(
+        r"var ("
+        + IDENT_RE
+        + r")=\(\)=>\{var a=\(0,"
+        + IDENT_RE
+        + r"\.useContext\)\("
+        + IDENT_RE
+        + r"\),b=a\?\.sandboxAvailable\?\?!0,\[c,d\]=\(0,"
+        + IDENT_RE
+        + r"\.useState\)\("
+        + IDENT_RE
+        + r"\);\(0,"
+        + IDENT_RE
+        + r"\.useEffect\)\(\(\)=>"
+        + IDENT_RE
+        + r"\(d\),\[\]\);var f=\(0,"
+        + IDENT_RE
+        + r"\.useMemo\)\(\(\)=>!c&&b&&\(a\?\.sandboxAvailable===!0\|\|"
+        + IDENT_RE
+        + r"\(\)\),\[c,b,a\?\.sandboxAvailable\]\);return\{sandboxSupported:f,sandboxEnabled:f&&!1\}\}"
+    )
+    m = sandbox_pat.search(content)
+    if m:
+        ident = m.group(1)
+        content = sandbox_pat.sub(
+            f"var {ident}=()=>({{sandboxSupported:!1,sandboxEnabled:!1}})",
+            content,
+            count=1,
+        )
+        applied.append(f"disable_terminal_sandbox({ident})")
+
     return content, applied
 
 

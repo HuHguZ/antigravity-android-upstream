@@ -369,6 +369,10 @@ try {
 function isStreamingRpc(pathOrUrl) {
   if (!pathOrUrl) return false;
   var s = String(pathOrUrl);
+  // Keep terminal output streams untouched across host-resume/visibilitychange:
+  // closing the ReadableStream without a ConnectRPC end-stream frame triggers
+  // protocol errors and "Connection lost. Reconnecting..." noise in xterm.
+  if (s.indexOf('StreamTerminalOutput') !== -1) return false;
   return (s.indexOf('/exa.') !== -1 || s.indexOf('exa.') === 0
       || s.indexOf('/jetski.') !== -1 || s.indexOf('jetski.') === 0
       || s.indexOf('Service/') !== -1)

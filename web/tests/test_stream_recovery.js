@@ -284,6 +284,35 @@ async function run() {
     await res.body.cancel();
   }
 
+  // 5. StreamTerminalOutput is untouched by agy:host-resume and visibilitychange.
+  {
+    let terminalCanceled = false;
+    let terminalSignal = null;
+    const sandbox = createSandbox((url, opts) => {
+      terminalSignal = opts && opts.signal;
+      const body = new ReadableStream({
+        pull() {
+          return new Promise(() => {});
+        },
+        cancel() {
+          terminalCanceled = true;
+        }
+      });
+      return Promise.resolve(new Response(body, { status: 200 }));
+    });
+
+    const res = await sandbox.fetch('https://127.0.0.1:45157/exa.language_server_pb.LanguageServerService/StreamTerminalOutput', {
+      method: 'POST'
+    });
+    sandbox.dispatchEvent(new Event('agy:host-resume'));
+    sandbox.document.visibilityState = 'visible';
+    sandbox.document.dispatchEvent(new Event('visibilitychange'));
+    await sleep(220);
+    assert.strictEqual(terminalCanceled, false, 'StreamTerminalOutput must not be canceled on resume');
+    assert.strictEqual(terminalSignal, undefined, 'StreamTerminalOutput must not be wrapped with stream AbortController');
+    await res.body.cancel();
+  }
+
   await sleep(20);
   assert.deepStrictEqual(unhandledRejections, [], 'Expected zero unhandled rejections');
   console.log('test_stream_recovery: OK');

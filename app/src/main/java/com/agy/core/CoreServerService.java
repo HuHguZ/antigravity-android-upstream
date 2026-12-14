@@ -25,6 +25,7 @@ public final class CoreServerService extends Service {
     private WakeLockHolder wakeLock;
     private OpenUrlWatcher openUrlWatcher;
     private CoreEventWatcher coreEventWatcher;
+    private com.agy.runtime.McpConfigWatcher mcpConfigWatcher;
     private CoreProcessSupervisor supervisor;
     private com.agy.log.LogRingBuffer logBuffer;
     private com.agy.gateway.SystemGatewayServer gatewayServer;
@@ -57,6 +58,9 @@ public final class CoreServerService extends Service {
         openUrlWatcher.start();
 
         coreEventWatcher = new CoreEventWatcher(this);
+
+        mcpConfigWatcher = new com.agy.runtime.McpConfigWatcher(this, runtime);
+        mcpConfigWatcher.start();
 
         supervisor = new CoreProcessSupervisor(this, runtime, openUrlWatcher, coreEventWatcher, logBuffer,
                 this::onSupervisorTerminated);
@@ -149,6 +153,9 @@ public final class CoreServerService extends Service {
         }
         if (openUrlWatcher != null) {
             openUrlWatcher.stop();
+        }
+        if (mcpConfigWatcher != null) {
+            mcpConfigWatcher.stop();
         }
         if (wakeLock != null) {
             wakeLock.release();
