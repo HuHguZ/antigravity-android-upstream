@@ -100,8 +100,7 @@ def main():
     if is_dev:
         content = content.replace('package="com.agy"', 'package="com.agy.dev"')
         content = content.replace('com.agy.permission.INTERNAL_BROADCAST', 'com.agy.dev.permission.INTERNAL_BROADCAST')
-        content = content.replace('<application', '<application android:debuggable="true"')
-        print(f"[*] Configured DEV manifest: package=com.agy.dev, debuggable=true")
+        print("[*] Configured DEV manifest: package=com.agy.dev, debuggable=false")
 
     with open(target_manifest, "w", encoding="utf-8") as f:
         f.write(content)
