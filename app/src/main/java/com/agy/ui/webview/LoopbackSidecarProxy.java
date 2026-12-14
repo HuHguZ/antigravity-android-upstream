@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Loopback-only HTTP proxy for embedded plugin sidecars (e.g. Swarm UI on
@@ -41,24 +42,40 @@ public final class LoopbackSidecarProxy {
 
     private final ConcurrentHashMap<Integer, ConcurrentHashMap<String, String>> cookiesByPort =
             new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Integer, String> tokensByPort = new ConcurrentHashMap<>();
 
     public WebResourceResponse intercept(WebResourceRequest request, int coreEnginePort) {
         if (request == null || request.getUrl() == null) {
             return null;
         }
-        String method = request.getMethod();
+        return intercept(request.getUrl(), request.getMethod(), request.getRequestHeaders(), coreEnginePort);
+    }
+
+    public WebResourceResponse intercept(Uri uri, String method, Map<String, String> reqHeaders,
+                                         int coreEnginePort) {
+        if (uri == null || method == null) {
+            return null;
+        }
         if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
             return null;
         }
-        Uri uri = request.getUrl();
         if (!isEligibleSidecarUri(uri, coreEnginePort)) {
             return null;
         }
 
         final int port = uri.getPort();
         final String originalHost = uri.getHost();
-        final Map<String, String> reqHeaders = request.getRequestHeaders();
         final boolean requestExpectsSse = acceptsEventStream(reqHeaders);
+
+        if ("GET".equalsIgnoreCase(method)) {
+            String queryToken = extractTokenParam(uri);
+            if (queryToken != null && !queryToken.isEmpty()) {
+                if (tokensByPort.size() >= MAX_TRACKED_PORTS && !tokensByPort.containsKey(port)) {
+                    tokensByPort.clear();
+                }
+                tokensByPort.put(port, queryToken);
+            }
+        }
 
         Uri currentUri = uri;
         for (int hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
@@ -74,6 +91,7 @@ public final class LoopbackSidecarProxy {
                 conn.setUseCaches(false);
 
                 copyRequestHeaders(conn, reqHeaders, originalHost, port);
+                attachSidecarToken(conn, reqHeaders, port);
                 attachCookies(conn, reqHeaders, port);
 
                 int status = conn.getResponseCode();
@@ -212,6 +230,29 @@ public final class LoopbackSidecarProxy {
             }
             conn.setRequestProperty(key, val);
         }
+    }
+
+    private static String extractTokenParam(Uri uri) {
+        try {
+            return uri.getQueryParameter("token");
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private void attachSidecarToken(HttpURLConnection conn, Map<String, String> reqHeaders, int port) {
+        String token = tokensByPort.get(port);
+        if (token == null || token.isEmpty()) {
+            return;
+        }
+        if (reqHeaders != null) {
+            for (String key : reqHeaders.keySet()) {
+                if ("X-Sidecar-Token".equalsIgnoreCase(key)) {
+                    return;
+                }
+            }
+        }
+        conn.setRequestProperty("X-Sidecar-Token", token);
     }
 
     private void attachCookies(HttpURLConnection conn, Map<String, String> reqHeaders, int port) {
@@ -477,7 +518,7 @@ public final class LoopbackSidecarProxy {
 
     private static final class DisconnectingInputStream extends FilterInputStream {
         private final HttpURLConnection conn;
-        private boolean closed = false;
+        private final AtomicBoolean closed = new AtomicBoolean(false);
 
         DisconnectingInputStream(InputStream in, HttpURLConnection conn) {
             super(in);
@@ -486,10 +527,9 @@ public final class LoopbackSidecarProxy {
 
         @Override
         public void close() throws IOException {
-            if (closed) {
+            if (!closed.compareAndSet(false, true)) {
                 return;
             }
-            closed = true;
             try {
                 super.close();
             } finally {

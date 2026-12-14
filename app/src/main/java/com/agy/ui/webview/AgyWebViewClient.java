@@ -180,7 +180,12 @@ public final class AgyWebViewClient extends WebViewClient {
             return null;
         }
         try {
-            return assetServer.intercept(context, Uri.parse(url), "GET", bridge.getEnginePort());
+            Uri uri = Uri.parse(url);
+            WebResourceResponse asset = assetServer.intercept(context, uri, "GET", bridge.getEnginePort());
+            if (asset != null) {
+                return asset;
+            }
+            return sidecarProxy.intercept(uri, "GET", null, bridge.getEnginePort());
         } catch (Exception e) {
             return null;
         }

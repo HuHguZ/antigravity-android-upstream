@@ -26,12 +26,12 @@
     {
       "name": "sigill",
       "description": "Preserve LD_PRELOAD SIGILL handler in rt_sigaction",
-      "expected": 1
+      "expected": 2
     },
     {
       "name": "resolv",
       "description": "Redirect /etc/resolv.conf",
-      "expected": 1
+      "expected": 2
     },
     {
       "name": "failfast",
