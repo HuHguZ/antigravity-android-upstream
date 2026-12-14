@@ -76,106 +76,86 @@ def _verify_js_syntax(js_path):
     return True, "node --check ok"
 
 
-def patch_main(file_path):
-    if not os.path.isfile(file_path):
-        print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
-        return False
+def _apply_pr34_verified_hunks(content):
+    """Apply verified pr-34 hunks compatible with v2.35.2 (and v2.11.0)."""
+    applied = []
 
-    with open(file_path, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    if "Desktop Mode" in content or "ag_desktop_mode" in content:
-        print("[web-patch] Desktop Mode toggle already present in main.js")
-        return True
-
-    # 1. JSX Theme element injection: find Theme element in Appearance
-    theme_idx = content.find('{label:"Theme"')
-    theme_match = None
-    react_id = None
-    if theme_idx != -1:
-        window_start = max(0, theme_idx - 100)
-        window_end = min(len(content), theme_idx + 500)
-        window_text = content[window_start:window_end]
-        theme_pattern = re.compile(
-            r"(" + IDENT_RE + r")\.createElement\((" + IDENT_RE + r'),\{label:"Theme",.*?onSelect:' + IDENT_RE + r"\}\)"
-        )
-        theme_match = theme_pattern.search(window_text)
-        if theme_match:
-            react_id = theme_match.group(1)
-
-    # 2. State hook anchor in Appearance component:
-    # Prefer anchoring right before `return <react_id>.createElement(...{title:"Appearance"}`
-    # (works across v2.11.0 and v2.34.0+); fallback to legacy var ...!==3,...!==2 pattern.
-    hook_anchor = None
-    if react_id and theme_idx != -1:
-        app_window_start = max(0, theme_idx - 400)
-        app_window = content[app_window_start:theme_idx]
-        ret_pattern = re.compile(
-            r"(;return\s+" + re.escape(react_id) + r"\.createElement\([^;]{0,160}\{title:\"Appearance\"\})"
-        )
-        ret_match = ret_pattern.search(app_window)
-        if ret_match:
-            hook_anchor = ret_match.group(1)
-
-    if not hook_anchor:
-        hook_pattern = re.compile(
-            r"(var\s+"
-            + IDENT_RE
-            + r"="
-            + IDENT_RE
-            + r"!==3,\s*"
-            + IDENT_RE
-            + r"="
-            + IDENT_RE
-            + r"!==2,\s*"
-            + IDENT_RE
-            + r"="
-            + IDENT_RE
-            + r"=>\s*"
-            + IDENT_RE
-            + r"=>\{.*?\};)"
-        )
-        hook_match = hook_pattern.search(content)
-        if hook_match:
-            hook_anchor = hook_match.group(1)
-
-    item_comp, switch_comp = (
-        _detect_setting_components(content, react_id) if react_id else (None, None)
+    # 1. Suppress false WebView offline hook (pr-34 S4a -> v2.35.2 $ac)
+    online_pat = re.compile(
+        r"var ("
+        + IDENT_RE
+        + r")=\(\)=>\{var \[a,b\]=\(0,"
+        + IDENT_RE
+        + r"\.useState\)\(!0\);\(0,"
+        + IDENT_RE
+        + r"\.useEffect\)\(\(\)=>\{var c=\(\)=>\{b\(\(\)=>navigator\.onLine\)\};c\(\);"
+        r'window\.addEventListener\("online",c\);window\.addEventListener\("offline",c\);'
+        r'return\(\)=>\{window\.removeEventListener\("online",c\);window\.removeEventListener\("offline",c\)\}\},'
+        r"\[[^\]]*\]\);return\{isOnline:a\}\};"
     )
+    m = online_pat.search(content)
+    if m:
+        ident = m.group(1)
+        content = online_pat.sub(f"var {ident}=()=>({{isOnline:!0}});", content, count=1)
+        applied.append(f"online_hook({ident})")
 
-    if not hook_anchor or not theme_match or not react_id or not item_comp or not switch_comp:
-        print(
-            "[web-patch] WARNING: upstream main.js signatures not matched "
-            f"(hook={bool(hook_anchor)}, theme={bool(theme_match)}, "
-            f"item={item_comp}, switch={switch_comp}); "
-            "leaving main.js unpatched (mobile_bridge.js provides resilient fallback controls).",
-            file=sys.stderr,
+    # 2. Suppress offline banner component (pr-34 y7b -> v2.35.2 zxd)
+    banner_pat = re.compile(
+        r"var ("
+        + IDENT_RE
+        + r")=\(\{isOnline:a\}\)=>a\?null:"
+        + IDENT_RE
+        + r'\.createElement\("div",\{className:"w-full bg-muted px-3 flex-1 flex items-center gap-2"[^;]*?"No internet\. Agent features may not work\."\)\);'
+    )
+    m = banner_pat.search(content)
+    if m:
+        ident = m.group(1)
+        content = banner_pat.sub(f"var {ident}=({{isOnline:a}})=>null;", content, count=1)
+        applied.append(f"offline_banner({ident})")
+
+    # 3. Sync <html> dark/light classes and notify __agThemeSync (pr-34 XY())
+    xy_target = (
+        'document.body.classList.add("theme-standalone");'
+        'document.body.classList.toggle("dark",a);'
+        'document.body.classList.toggle("dark-theme",a);'
+        'document.body.classList.toggle("theme-dark",a);'
+        'document.body.classList.toggle("theme-light",!a);'
+    )
+    if xy_target in content and 'document.documentElement.classList.toggle("dark",a)' not in content:
+        xy_repl = (
+            'document.documentElement.classList.toggle("dark",a);'
+            'document.documentElement.classList.toggle("light",!a);'
+            + xy_target
+            + "try{window.__agThemeSync&&window.__agThemeSync.sync&&window.__agThemeSync.sync()}catch(_){}"
         )
-        return True
+        content = content.replace(xy_target, xy_repl, 1)
+        applied.append("xy_theme_standalone")
 
-    hook_code = (
-        f"var [isDesktop,setIsDesktop]=(0,{react_id}.useState)(()=>{{"
-        "try{if(window.Android&&typeof window.Android.isDesktopMode==='function')return window.Android.isDesktopMode();"
-        "var s=localStorage.getItem('ag_desktop_mode');return s===null?!1:s==='true'}catch(_){return !1}});"
-        f"var onDesktopToggle=(0,{react_id}.useCallback)(v=>{{"
-        "setIsDesktop(v);try{localStorage.setItem('ag_desktop_mode',String(v));"
-        "if(window.Android&&typeof window.Android.setDesktopMode==='function')window.Android.setDesktopMode(v)}catch(_){}},[]);"
+    # 4. Sync explicit themeModeProvider changes to Android.setThemeByUser (v2.11.0 azc / v2.35.2 xTd)
+    push_pat = re.compile(
+        r"(themeModeProvider:\{getState:\(\)=>([A-Za-z0-9_$]+)\.getState\(\),\s*onDidChange:\2\.onDidChange,"
+        r"pushUpdate:([A-Za-z0-9_$]+)=>\{)(switch\(\3\)\{case 2:\3=2;break;case 3:\3=1;break;case 1:\3=3;break;default:\3=1\}"
+        r"[A-Za-z0-9_$]+\([A-Za-z0-9_$]+,\3\))(\}\})"
     )
-    if hook_anchor.startswith(";return"):
-        injected_hook = ";" + hook_code + hook_anchor[1:]
-    else:
-        injected_hook = hook_code + hook_anchor
+    if "window.__agThemeExplicitSync=!0" not in content:
+        m = push_pat.search(content)
+        if m:
+            prefix, _state_var, arg_var, body, suffix = m.groups()
+            repl = (
+                f"{prefix}"
+                f'var _agS={arg_var}===2?"light":{arg_var}===3?"dark":"system";'
+                "window.__agThemeExplicitSync=!0;"
+                'try{window.Android&&typeof window.Android.setThemeByUser==="function"&&window.Android.setThemeByUser(_agS)}catch(_){}'
+                f"{body};"
+                f"setTimeout(()=>{{window.__agThemeExplicitSync=!1}},0){suffix}"
+            )
+            content = content[: m.start()] + repl + content[m.end() :]
+            applied.append("themeModeProvider")
 
-    orig_theme = theme_match.group(0)
-    injected_theme = (
-        orig_theme
-        + f',{react_id}.createElement({item_comp},{{label:"Desktop Mode",description:"Use desktop viewport and user agent for the workspace",'
-        + f"rightElement:{react_id}.createElement({switch_comp},{{checked:isDesktop,onCheckedChange:onDesktopToggle}})}})"
-    )
+    return content, applied
 
-    patched = content.replace(hook_anchor, injected_hook, 1)
-    patched = patched.replace(orig_theme, injected_theme, 1)
 
+def _write_verified(file_path, patched):
     target_dir = os.path.dirname(os.path.abspath(file_path))
     tmp_path = None
     try:
@@ -192,10 +172,11 @@ def patch_main(file_path):
             )
             os.remove(tmp_path)
             tmp_path = None
-            return True
+            return False, msg
 
         os.replace(tmp_path, file_path)
         tmp_path = None
+        return True, msg
     finally:
         if tmp_path and os.path.exists(tmp_path):
             try:
@@ -203,10 +184,123 @@ def patch_main(file_path):
             except OSError:
                 pass
 
-    print(
-        f"[web-patch] Successfully patched Desktop Mode toggle into main.js "
-        f"(react={react_id}, item={item_comp}, switch={switch_comp}; {msg})"
-    )
+
+def patch_main(file_path):
+    if not os.path.isfile(file_path):
+        print(f"[web-patch] file not found: {file_path}", file=sys.stderr)
+        return False
+
+    with open(file_path, "r", encoding="utf-8") as f:
+        content = f.read()
+
+    patched = content
+    desktop_patched = False
+
+    if "Desktop Mode" in patched or "ag_desktop_mode" in patched:
+        print("[web-patch] Desktop Mode toggle already present in main.js")
+    else:
+        # 1. JSX Theme element injection: find Theme element in Appearance
+        theme_idx = patched.find('{label:"Theme"')
+        theme_match = None
+        react_id = None
+        if theme_idx != -1:
+            window_start = max(0, theme_idx - 100)
+            window_end = min(len(patched), theme_idx + 500)
+            window_text = patched[window_start:window_end]
+            theme_pattern = re.compile(
+                r"(" + IDENT_RE + r")\.createElement\((" + IDENT_RE + r'),\{label:"Theme",.*?onSelect:' + IDENT_RE + r"\}\)"
+            )
+            theme_match = theme_pattern.search(window_text)
+            if theme_match:
+                react_id = theme_match.group(1)
+
+        # 2. State hook anchor in Appearance component:
+        # Prefer anchoring right before `return <react_id>.createElement(...{title:"Appearance"}`
+        # (works across v2.11.0 and v2.34.0+); fallback to legacy var ...!==3,...!==2 pattern.
+        hook_anchor = None
+        if react_id and theme_idx != -1:
+            app_window_start = max(0, theme_idx - 400)
+            app_window = patched[app_window_start:theme_idx]
+            ret_pattern = re.compile(
+                r"(;return\s+" + re.escape(react_id) + r"\.createElement\([^;]{0,160}\{title:\"Appearance\"\})"
+            )
+            ret_match = ret_pattern.search(app_window)
+            if ret_match:
+                hook_anchor = ret_match.group(1)
+
+        if not hook_anchor:
+            hook_pattern = re.compile(
+                r"(var\s+"
+                + IDENT_RE
+                + r"="
+                + IDENT_RE
+                + r"!==3,\s*"
+                + IDENT_RE
+                + r"="
+                + IDENT_RE
+                + r"!==2,\s*"
+                + IDENT_RE
+                + r"="
+                + IDENT_RE
+                + r"=>\s*"
+                + IDENT_RE
+                + r"=>\{.*?\};)"
+            )
+            hook_match = hook_pattern.search(patched)
+            if hook_match:
+                hook_anchor = hook_match.group(1)
+
+        item_comp, switch_comp = (
+            _detect_setting_components(patched, react_id) if react_id else (None, None)
+        )
+
+        if not hook_anchor or not theme_match or not react_id or not item_comp or not switch_comp:
+            print(
+                "[web-patch] WARNING: upstream main.js signatures not matched "
+                f"(hook={bool(hook_anchor)}, theme={bool(theme_match)}, "
+                f"item={item_comp}, switch={switch_comp}); "
+                "skipping Desktop Mode toggle (mobile_bridge.js provides resilient fallback controls).",
+                file=sys.stderr,
+            )
+        else:
+            hook_code = (
+                f"var [isDesktop,setIsDesktop]=(0,{react_id}.useState)(()=>{{"
+                "try{if(window.Android&&typeof window.Android.isDesktopMode==='function')return window.Android.isDesktopMode();"
+                "var s=localStorage.getItem('ag_desktop_mode');return s===null?!1:s==='true'}catch(_){return !1}});"
+                f"var onDesktopToggle=(0,{react_id}.useCallback)(v=>{{"
+                "setIsDesktop(v);try{localStorage.setItem('ag_desktop_mode',String(v));"
+                "if(window.Android&&typeof window.Android.setDesktopMode==='function')window.Android.setDesktopMode(v)}catch(_){}},[]);"
+            )
+            if hook_anchor.startswith(";return"):
+                injected_hook = ";" + hook_code + hook_anchor[1:]
+            else:
+                injected_hook = hook_code + hook_anchor
+
+            orig_theme = theme_match.group(0)
+            injected_theme = (
+                orig_theme
+                + f',{react_id}.createElement({item_comp},{{label:"Desktop Mode",description:"Use desktop viewport and user agent for the workspace",'
+                + f"rightElement:{react_id}.createElement({switch_comp},{{checked:isDesktop,onCheckedChange:onDesktopToggle}})}})"
+            )
+
+            patched = patched.replace(hook_anchor, injected_hook, 1)
+            patched = patched.replace(orig_theme, injected_theme, 1)
+            desktop_patched = True
+
+    patched, pr34_applied = _apply_pr34_verified_hunks(patched)
+
+    if patched == content:
+        return True
+
+    ok, msg = _write_verified(file_path, patched)
+    if ok:
+        if desktop_patched:
+            print(
+                f"[web-patch] Successfully patched Desktop Mode toggle into main.js "
+                f"(react={react_id}, item={item_comp}, switch={switch_comp}; {msg})"
+            )
+        if pr34_applied:
+            print(f"[web-patch] Applied verified pr-34 hunk(s): {', '.join(pr34_applied)} ({msg})")
     return True
 
 

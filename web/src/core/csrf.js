@@ -5,6 +5,7 @@
  * Publishes `csrfToken`/`csrf_token` cookies that main.js and native read.
  */
 var generatedCsrfFallback = '';
+var lastSyncedCookieToken = null;
 
 function generateFallbackCsrf() {
   if (generatedCsrfFallback) return generatedCsrfFallback;
@@ -47,12 +48,15 @@ function syncCsrf() {
   var token = readCsrf();
   CONFIG.csrfToken = token;
   CONFIG.csrf_token = token;
-  try {
-    if (document && document.cookie !== undefined) {
-      document.cookie = 'csrfToken=' + token + '; path=/; SameSite=Lax';
-      document.cookie = 'csrf_token=' + token + '; path=/; SameSite=Lax';
-    }
-  } catch (e) {}
+  if (token !== lastSyncedCookieToken) {
+    try {
+      if (document && document.cookie !== undefined) {
+        document.cookie = 'csrfToken=' + token + '; path=/; SameSite=Lax';
+        document.cookie = 'csrf_token=' + token + '; path=/; SameSite=Lax';
+        lastSyncedCookieToken = token;
+      }
+    } catch (e) {}
+  }
   return token;
 }
 
