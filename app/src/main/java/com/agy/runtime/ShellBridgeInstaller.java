@@ -440,7 +440,7 @@ public final class ShellBridgeInstaller {
         sb.append("      export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n");
         sb.append("      export LANG=\"C.UTF-8\"\n");
         sb.append("      printf '[%s] on-demand nodejs bootstrap started\\n' \"$(date +%s 2>/dev/null || echo 0)\" >> \"$LOG_FILE\" 2>&1\n");
-        sb.append("      \"$PREFIX/bin/pkg\" update >> \"$LOG_FILE\" 2>&1 && \"$PREFIX/bin/pkg\" install openssl nodejs >> \"$LOG_FILE\" 2>&1\n");
+        sb.append("      \"$PREFIX/bin/pkg\" update >> \"$LOG_FILE\" 2>&1 && (\"$PREFIX/bin/pkg\" upgrade >> \"$LOG_FILE\" 2>&1 || true) && \"$PREFIX/bin/pkg\" install openssl nodejs >> \"$LOG_FILE\" 2>&1\n");
         sb.append("    ) || true\n");
         sb.append("    if node_is_runnable; then\n");
         sb.append("      notify_status \"Swarm UI Ready\" \"Node.js runtime installed.\"\n");
