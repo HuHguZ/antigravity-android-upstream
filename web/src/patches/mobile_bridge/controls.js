@@ -493,8 +493,29 @@ function findSettingsInjectionHost() {
     var screen = section && section.parentNode ? section.parentNode : null;
     if (!screen || screen === doc.body || screen === doc.documentElement) continue;
 
-    var txt = ((card.textContent || '') + ' ' + (section.textContent || '') + ' ' + (screen.textContent || '')).slice(0, 800);
-    if (/\b(Appearance|Application)\b/.test(txt) && /\b(Theme|Contrast|Font|General|Remote Control|Updates|Desktop Mode)\b/.test(txt)) {
+    // 1. Check nearby screen/section headings (most reliable across v2.35.x layouts)
+    var headingMatch = false;
+    var walker = screen;
+    for (var depth = 0; depth < 3 && walker && walker !== doc.body; depth++) {
+      var headings = walker.querySelectorAll ? walker.querySelectorAll('h1, h2, h3, [role="heading"]') : [];
+      for (var h = 0; h < headings.length; h++) {
+        var hText = (headings[h].textContent || '').trim();
+        if (/^(Appearance|Application|General)$/i.test(hText)) {
+          headingMatch = true;
+          break;
+        }
+      }
+      if (headingMatch) break;
+      walker = walker.parentNode;
+    }
+    if (headingMatch) {
+      preferredHost = screen;
+      break;
+    }
+
+    // 2. Fallback keyword match on screen text
+    var txt = ((card.textContent || '') + ' ' + (section.textContent || '') + ' ' + (screen.textContent || '')).slice(0, 1600);
+    if (/\b(Appearance|Application)\b/.test(txt) && /\b(Theme|Contrast|Font|Chat|Terminal|Conversation|General|Remote Control|Updates|Desktop Mode)\b/.test(txt)) {
       preferredHost = screen;
       break;
     }

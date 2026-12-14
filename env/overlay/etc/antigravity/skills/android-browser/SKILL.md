@@ -56,5 +56,5 @@ All actions share a single lazy-initialized offscreen WebView session (default v
 ## 2. Live Localhost Preview
 
 - Always bind dev servers (Vite, Next.js, Flask, FastAPI, `python -m http.server`) to `127.0.0.1` or `localhost` on safe ports (`3000`, `5173`, `8000`, `8080`). Never use reserved ports `45157`, `45158`, or `45160`.
-- Users can view live localhost apps interactively via the in-app **Quick Controls -> Localhost Preview** button (`LocalPreviewDialog`, isolated WebView without native bridge) or loopback iframe previews.
+- Users can view live localhost apps interactively via the in-app **Settings → Android Tools → Localhost Preview** button (`LocalPreviewDialog`, isolated WebView without native bridge) or loopback iframe previews.
 - To verify a local dev server autonomously before asking the user to inspect it, navigate to `http://127.0.0.1:<port>` with `android_browser_automate`, check `console_logs` for runtime errors, and take a `screenshot`.
