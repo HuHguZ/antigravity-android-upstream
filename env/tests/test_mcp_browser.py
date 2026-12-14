@@ -29,6 +29,7 @@ class _MockBrowserGatewayHandler(BaseHTTPRequestHandler):
     recorded = []
     screenshot_path = ""
     get_text_calls = 0
+    expected_token = ""
 
     def _send_json(self, obj, status=200):
         raw = json.dumps(obj).encode("utf-8")
@@ -39,6 +40,10 @@ class _MockBrowserGatewayHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_POST(self):
+        expected = self.__class__.expected_token
+        if expected and self.headers.get("X-AGY-Token") != expected:
+            self._send_json({"ok": False, "error": "unauthorized"}, status=401)
+            return
         length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(length).decode("utf-8", errors="replace") if length else "{}"
         req = json.loads(body)
@@ -130,6 +135,8 @@ class TestMcpBrowserServer(unittest.TestCase):
         _MockBrowserGatewayHandler.recorded = []
         _MockBrowserGatewayHandler.get_text_calls = 0
         _MockBrowserGatewayHandler.screenshot_path = os.path.join(self.tmp_dir, "shot.png")
+        self.gateway_token = "test-browser-mcp-token-0123456789"
+        _MockBrowserGatewayHandler.expected_token = self.gateway_token
 
         self.server = HTTPServer(("127.0.0.1", 0), _MockBrowserGatewayHandler)
         self.port = self.server.server_address[1]
@@ -138,11 +145,14 @@ class TestMcpBrowserServer(unittest.TestCase):
 
         with open(os.path.join(self.home_dir, "logs", "gateway.port"), "w", encoding="utf-8") as f:
             f.write(f"{self.port}\n")
+        with open(os.path.join(self.home_dir, "logs", "gateway.token"), "w", encoding="utf-8") as f:
+            f.write(f"{self.gateway_token}\n")
 
         env = os.environ.copy()
         env["HOME"] = self.home_dir
         env["PREFIX"] = self.prefix_dir
         env.pop("AGY_GATEWAY_PORT", None)
+        env.pop("AGY_GATEWAY_TOKEN", None)
 
         self.proc = subprocess.Popen(
             [sys.executable, "-B", BROWSER_MCP_SCRIPT],

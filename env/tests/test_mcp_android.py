@@ -28,6 +28,7 @@ class _MockGatewayHandler(BaseHTTPRequestHandler):
     clipboard_value = "initial clip"
     approval_polls = {}
     voice_state = {"active": False, "muted": False, "status_text": ""}
+    expected_token = ""
 
     def _send_json(self, obj, status=200):
         raw = json.dumps(obj).encode("utf-8")
@@ -37,13 +38,24 @@ class _MockGatewayHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
+    def _check_auth(self):
+        expected = self.__class__.expected_token
+        if expected and self.headers.get("X-AGY-Token") != expected:
+            self._send_json({"ok": False, "error": "unauthorized"}, status=401)
+            return False
+        return True
+
     def do_GET(self):
+        if not self._check_auth():
+            return
         if self.path.startswith("/gateway/status"):
             self._send_json({"ok": True, "status": "online"})
             return
         self._send_json({"ok": False, "error": "not found"}, status=404)
 
     def do_POST(self):
+        if not self._check_auth():
+            return
         length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(length).decode("utf-8", errors="replace") if length else "{}"
         req = json.loads(body)
@@ -172,14 +184,18 @@ class TestMcpAndroidServer(unittest.TestCase):
         _MockGatewayHandler.recorded = []
         _MockGatewayHandler.clipboard_value = "initial clip"
         _MockGatewayHandler.approval_polls = {}
+        self.gateway_token = "test-android-mcp-token-0123456789"
+        _MockGatewayHandler.expected_token = self.gateway_token
         self.server = HTTPServer(("127.0.0.1", 0), _MockGatewayHandler)
         self.port = self.server.server_address[1]
         self.server_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.server_thread.start()
 
-        # Write HOME/logs/gateway.port to test automatic port discovery
+        # Write HOME/logs/gateway.port and gateway.token to test automatic discovery
         with open(os.path.join(self.home_dir, "logs", "gateway.port"), "w", encoding="utf-8") as f:
             f.write(f"{self.port}\n")
+        with open(os.path.join(self.home_dir, "logs", "gateway.token"), "w", encoding="utf-8") as f:
+            f.write(f"{self.gateway_token}\n")
 
         # Create a small mock rish executable (cross-platform .cmd on Windows, sh on POSIX)
         if os.name == "nt":
@@ -198,6 +214,7 @@ class TestMcpAndroidServer(unittest.TestCase):
         env["AGY_RISH_BIN"] = self.mock_rish
         env["AGY_DAEMON_BIN"] = DAEMON_SCRIPT
         env.pop("AGY_GATEWAY_PORT", None)
+        env.pop("AGY_GATEWAY_TOKEN", None)
 
         self.proc = subprocess.Popen(
             [sys.executable, MCP_SCRIPT],
