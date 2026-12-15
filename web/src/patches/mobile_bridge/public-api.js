@@ -1,6 +1,36 @@
 /**
  * patches/mobile_bridge/public-api.js - wire focus tracking, globals & UI mount.
  */
+function resolveTerminalContainer(el) {
+  if (!el || !el.closest) return el;
+  try {
+    return el.closest('.xterm, .xterm-screen, [data-terminal="true"]') || el;
+  } catch (_) {
+    return el;
+  }
+}
+
+function syncTerminalActiveState() {
+  if (!doc) return;
+  var active = doc.activeElement;
+  if (active && isTerminalElement(active)) {
+    var container = resolveTerminalContainer(active);
+    if (isElementVisible(container)) {
+      setTerminalActiveState(true);
+      return;
+    }
+  }
+  if (state.terminalActive) {
+    if (state.lastTerminal && state.lastTerminal.isConnected) {
+      var lastContainer = resolveTerminalContainer(state.lastTerminal);
+      if (isElementVisible(lastContainer) && !isEditableElement(active)) {
+        return;
+      }
+    }
+    setTerminalActiveState(false);
+  }
+}
+
 function installFocusTracking() {
   if (!doc) return;
   doc.addEventListener('focusin', function (ev) {
@@ -13,10 +43,33 @@ function installFocusTracking() {
         var helper = el.querySelector('.xterm-helper-textarea, textarea');
         if (helper) state.lastTerminal = helper;
       }
+      setTerminalActiveState(true);
       return;
     }
     if (isEditableElement(el)) {
       state.lastEditable = el;
+    }
+    setTerminalActiveState(false);
+  }, true);
+
+  doc.addEventListener('focusout', function () {
+    setTimeout(syncTerminalActiveState, 0);
+  }, true);
+
+  doc.addEventListener('pointerdown', function (ev) {
+    var target = ev.target;
+    if (!target || isOwnBridgeElement(target)) return;
+    if (isTerminalElement(target)) {
+      setTerminalActiveState(true);
+      return;
+    }
+    if (isEditableElement(target)) {
+      setTerminalActiveState(false);
+      return;
+    }
+    // Check if user tapped outside the terminal (e.g. switching tabs or closing terminal).
+    if (state.terminalActive) {
+      setTimeout(syncTerminalActiveState, 0);
     }
   }, true);
 }
@@ -76,6 +129,7 @@ global.__agMobileBridge = {
   setDesktopMode: setDesktopModeState,
   isExtraKeysVisible: getExtraKeysState,
   setExtraKeysVisible: setExtraKeysState,
+  isTerminalActive: function () { return !!state.terminalActive; },
   openLocalPreview: triggerLocalPreview,
   openRemotePortal: triggerRemotePortal,
   startVoiceDictation: startNativeVoiceDictation,
@@ -100,6 +154,7 @@ global.__agMobileBridge = {
       activeVoiceSockets: state.activeVoiceSockets.length,
       desktopMode: getDesktopModeState(),
       extraKeysVisible: getExtraKeysState(),
+      terminalActive: !!state.terminalActive,
       hasComposer: !!findComposer(),
       hasAndroid: !!getAndroid()
     };

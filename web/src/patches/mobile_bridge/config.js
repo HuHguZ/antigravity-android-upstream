@@ -27,6 +27,7 @@ var state = {
   drawerOpen: false,
   lastEditable: null,
   lastTerminal: null,
+  terminalActive: false,
   pendingShare: null,
   shareDeliveries: 0,
   extraKeyDispatches: 0,
@@ -121,6 +122,22 @@ function setExtraKeysState(visible) {
     }
   } catch (e) {
     try { console.warn('[agMobileBridge] setExtraKeysVisible failed:', e); } catch (_) {}
+  }
+  return false;
+}
+
+function setTerminalActiveState(active) {
+  var next = !!active;
+  if (state.terminalActive === next) return false;
+  state.terminalActive = next;
+  var android = getAndroid();
+  try {
+    if (android && typeof android.setTerminalActive === 'function') {
+      android.setTerminalActive(next);
+      return true;
+    }
+  } catch (e) {
+    try { console.warn('[agMobileBridge] setTerminalActive failed:', e); } catch (_) {}
   }
   return false;
 }
