@@ -260,10 +260,10 @@ function buildAndroidToolsCard(onActionDone) {
   card.appendChild(createToggleRow(
     'ag-mb-toggle-extrakeys',
     'Extra-Keys Bar',
-    'ESC, TAB, CTRL, arrows & symbols above keyboard',
+    'Show ESC, TAB, CTRL, arrows & symbols in terminal',
     function (next) {
       setExtraKeysState(next);
-      showBridgeToast(next ? 'Extra-Keys Bar shown' : 'Extra-Keys Bar hidden');
+      showBridgeToast(next ? 'Extra-Keys Bar enabled for terminal' : 'Extra-Keys Bar disabled');
     }
   ));
 
@@ -477,6 +477,41 @@ function buildAndroidToolsCard(onActionDone) {
 
 function findSettingsInjectionHost() {
   if (!doc) return null;
+
+  // 1. Primary: match v2.35.2 Settings page wrapper (YU component), which renders
+  //    <h2>Appearance|Application|General</h2> inside a max-w-2xl column followed by
+  //    a sibling content container (<div class="flex flex-col gap-8 w-full">).
+  //    Using h2 avoids latching onto <h3>General</h3> subsections inside Account or
+  //    Notifications screens.
+  var pageHeadings = [];
+  try {
+    pageHeadings = doc.querySelectorAll('h1, h2');
+  } catch (_) {
+    pageHeadings = [];
+  }
+  for (var p = 0; p < pageHeadings.length; p++) {
+    var ph = pageHeadings[p];
+    if (!ph || isOwnBridgeElement(ph)) continue;
+    var pText = (ph.textContent || '').trim();
+    if (!/^(Appearance|Application|General)$/i.test(pText)) continue;
+    if (!isElementVisible(ph)) continue;
+
+    // Walk up to the YU page column (contains header block + children container).
+    var walker = ph.parentNode;
+    for (var d = 0; d < 6 && walker && walker !== doc.body; d++) {
+      var cls = (walker.className && typeof walker.className === 'string') ? walker.className : '';
+      if (/\bmax-w-2xl\b/.test(cls) && walker.children && walker.children.length >= 2) {
+        var lastChild = walker.lastElementChild || walker.children[walker.children.length - 1];
+        if (lastChild && !isOwnBridgeElement(lastChild) && /\bgap-8\b/.test(lastChild.className || '')) {
+          return lastChild;
+        }
+        return walker;
+      }
+      walker = walker.parentNode;
+    }
+  }
+
+  // 2. Fallback: match visible .agy-card sections (older layouts / minimal test DOMs).
   var cards = [];
   try {
     cards = doc.querySelectorAll('.agy-card');
@@ -488,32 +523,30 @@ function findSettingsInjectionHost() {
   var preferredHost = null;
   for (var i = 0; i < cards.length; i++) {
     var card = cards[i];
-    if (!card || isOwnBridgeElement(card)) continue;
+    if (!card || isOwnBridgeElement(card) || !isElementVisible(card)) continue;
     var section = card.parentNode;
     var screen = section && section.parentNode ? section.parentNode : null;
     if (!screen || screen === doc.body || screen === doc.documentElement) continue;
 
-    // 1. Check nearby screen/section headings (most reliable across v2.35.x layouts)
     var headingMatch = false;
-    var walker = screen;
-    for (var depth = 0; depth < 3 && walker && walker !== doc.body; depth++) {
-      var headings = walker.querySelectorAll ? walker.querySelectorAll('h1, h2, h3, [role="heading"]') : [];
+    var w = screen;
+    for (var depth = 0; depth < 3 && w && w !== doc.body; depth++) {
+      var headings = w.querySelectorAll ? w.querySelectorAll('h1, h2, h3, [role="heading"]') : [];
       for (var h = 0; h < headings.length; h++) {
         var hText = (headings[h].textContent || '').trim();
-        if (/^(Appearance|Application|General)$/i.test(hText)) {
+        if (/^(Appearance|Application)$/i.test(hText)) {
           headingMatch = true;
           break;
         }
       }
       if (headingMatch) break;
-      walker = walker.parentNode;
+      w = w.parentNode;
     }
     if (headingMatch) {
       preferredHost = screen;
       break;
     }
 
-    // 2. Fallback keyword match on screen text
     var txt = ((card.textContent || '') + ' ' + (section.textContent || '') + ' ' + (screen.textContent || '')).slice(0, 1600);
     if (/\b(Appearance|Application)\b/.test(txt) && /\b(Theme|Contrast|Font|Chat|Terminal|Conversation|General|Remote Control|Updates|Desktop Mode)\b/.test(txt)) {
       preferredHost = screen;
@@ -525,13 +558,19 @@ function findSettingsInjectionHost() {
 
 function tryInjectSettingsSection() {
   if (!doc || !doc.body) return false;
+  var host = findSettingsInjectionHost();
   var existing = doc.getElementById('ag-mb-settings-section');
+
   if (existing && existing.isConnected) {
+    // If the user switched to another matching Settings page or React moved nodes,
+    // relocate the card into the currently active host instead of leaving it orphaned.
+    if (host && !host.contains(existing)) {
+      host.appendChild(existing);
+    }
     syncDrawerState();
     return true;
   }
 
-  var host = findSettingsInjectionHost();
   if (!host) return false;
 
   // Close programmatic modal if open so element IDs stay unique.
@@ -562,8 +601,11 @@ function scheduleSettingsScan() {
   if (settingsScanTimer) return;
   settingsScanTimer = setTimeout(function () {
     settingsScanTimer = 0;
+    if (typeof syncTerminalActiveState === 'function') {
+      syncTerminalActiveState();
+    }
     tryInjectSettingsSection();
-  }, 100);
+  }, 80);
 }
 
 function setDrawerOpen(open) {
