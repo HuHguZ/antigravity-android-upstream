@@ -133,6 +133,20 @@ public final class AndroidBridge {
         }
     }
 
+    /** Reports whether a terminal pane is currently focused/active in the WebView. */
+    @JavascriptInterface
+    public void setTerminalActive(final boolean active) {
+        final MainActivity act = activityRef != null ? activityRef.get() : MainActivity.activeActivity;
+        if (act != null) {
+            act.runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    act.setTerminalActive(active);
+                }
+            });
+        }
+    }
+
     /** Opens an isolated bridge-free native preview dialog for a loopback HTTP/HTTPS URL. */
     @JavascriptInterface
     public boolean openLocalPreview(String token, final String url) {
