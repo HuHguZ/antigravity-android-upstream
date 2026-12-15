@@ -35,7 +35,7 @@ public final class ShellBridgeInstaller {
     /** Records which prefix the bulk bridges were generated for. Bump when the
      *  bridge script format changes so a warm launch regenerates them once. */
     private static final String BRIDGE_MARKER = ".agy-bridges";
-    private static final int BRIDGE_FORMAT = 4;
+    private static final int BRIDGE_FORMAT = 5;
 
     private ShellBridgeInstaller() {
     }
@@ -351,6 +351,9 @@ public final class ShellBridgeInstaller {
         sb.append("  [ -x \"$PREFIX/bin/node\" ] || return 1\n");
         sb.append("  (\n");
         sb.append("    export LD_LIBRARY_PATH=\"$PREFIX/lib\"\n");
+        sb.append("    export OPENSSL_CONF=\"$PREFIX/etc/tls/openssl.cnf\"\n");
+        sb.append("    export SSL_CERT_FILE=\"$PREFIX/etc/tls/cert.pem\"\n");
+        sb.append("    export CURL_CA_BUNDLE=\"$PREFIX/etc/tls/cert.pem\"\n");
         sb.append("    unset LD_PRELOAD\n");
         sb.append("    \"$PREFIX/bin/node\" -e \"\" >/dev/null 2>&1\n");
         sb.append("  )\n");
