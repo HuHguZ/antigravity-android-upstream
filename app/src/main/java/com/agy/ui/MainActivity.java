@@ -81,6 +81,8 @@ public class MainActivity extends Activity
     private SplashController splash;
     private FrameLayout rootLayout;
     private ExtraKeysBarView extraKeysBar;
+    private boolean extraKeysEnabled = false;
+    private boolean terminalActive = false;
     private LocalPreviewDialog localPreviewDialog;
     private VoiceDictationController voiceDictation;
     private VoiceForegroundService.StateListener voiceServiceStateListener;
@@ -179,7 +181,9 @@ public class MainActivity extends Activity
 
         extraKeysBar = new ExtraKeysBarView(this);
         extraKeysBar.applyTheme(themeManager.isDark());
-        extraKeysBar.setVisibility(ExtraKeysBarView.isVisiblePref(this) ? View.VISIBLE : View.GONE);
+        extraKeysEnabled = ExtraKeysBarView.isVisiblePref(this);
+        terminalActive = false;
+        updateExtraKeysBarVisibility();
         extraKeysBar.setListener(new ExtraKeysBarView.Listener() {
             @Override
             public void onKeyPressed(String key, boolean ctrlActive, boolean altActive) {
@@ -295,9 +299,20 @@ public class MainActivity extends Activity
     }
 
     public void setExtraKeysVisible(boolean visible) {
+        extraKeysEnabled = visible;
+        updateExtraKeysBarVisibility();
+    }
+
+    public void setTerminalActive(boolean active) {
+        terminalActive = active;
+        updateExtraKeysBarVisibility();
+    }
+
+    private void updateExtraKeysBarVisibility() {
         if (extraKeysBar != null) {
-            extraKeysBar.setVisibility(visible ? View.VISIBLE : View.GONE);
-            if (!visible) {
+            boolean show = extraKeysEnabled && terminalActive;
+            extraKeysBar.setVisibility(show ? View.VISIBLE : View.GONE);
+            if (!show) {
                 extraKeysBar.resetStickyModifiers();
             }
         }
