@@ -8,6 +8,7 @@ Validates:
 4. Complete runtime directory assembly
 5. Cryptographic manifest generation and verification
 """
+import json
 import sys
 import os
 import tempfile
@@ -29,8 +30,22 @@ import assemble
 import manifest_verifier
 
 def run_pipeline():
+    version_file = os.path.join(CORE_DIR, "spec", "version.env")
+    core_version = "unknown"
+    if os.path.isfile(version_file):
+        with open(version_file, "r", encoding="utf-8") as vf:
+            for line in vf:
+                if line.startswith("CORE_VERSION="):
+                    core_version = line.split("=", 1)[1].strip()
+                    break
+
+    checksums_file = os.path.join(CORE_DIR, "spec", "checksums.json")
+    with open(checksums_file, "r", encoding="utf-8") as cf:
+        checksums = json.load(cf)
+    expected_archive_sha = checksums["archive"]["sha256"]
+
     print("=" * 60)
-    print("  ANTIGRAVITY NEW CORE VERIFICATION PIPELINE (v2.35.2)")
+    print(f"  ANTIGRAVITY NEW CORE VERIFICATION PIPELINE (v{core_version})")
     print("=" * 60)
 
     # 1. Check specs
@@ -38,7 +53,6 @@ def run_pipeline():
     archive_path = os.path.join(CORE_DIR, "pristine", "language_server.tar.gz")
     assert os.path.isfile(archive_path), f"Missing archive: {archive_path}"
     
-    expected_archive_sha = "7cff60d302f67b1fd6b86fcc6bf47384dd382c6a25c046982650cd5ca9ce46e4"
     checksum_checker.verify_checksum(archive_path, expected_archive_sha)
     print("  [OK] Pristine archive SHA-256 match confirmed.")
 

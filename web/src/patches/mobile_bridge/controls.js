@@ -475,6 +475,21 @@ function buildAndroidToolsCard(onActionDone) {
   return card;
 }
 
+function isSettingsHeadingPresent(el) {
+  if (!el || !el.isConnected) return false;
+  try {
+    var style = global.getComputedStyle ? global.getComputedStyle(el) : null;
+    if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+      return false;
+    }
+    var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (!rect) return true;
+    return rect.width > 0 && rect.height > 0;
+  } catch (_) {
+    return true;
+  }
+}
+
 function findSettingsInjectionHost() {
   if (!doc) return null;
 
@@ -482,7 +497,7 @@ function findSettingsInjectionHost() {
   //    <h2>Appearance|Application|General</h2> inside a max-w-2xl column followed by
   //    a sibling content container (<div class="flex flex-col gap-8 w-full">).
   //    Using h2 avoids latching onto <h3>General</h3> subsections inside Account or
-  //    Notifications screens.
+  //    Notifications screens. Do not reject opacity:0 during entrance transitions.
   var pageHeadings = [];
   try {
     pageHeadings = doc.querySelectorAll('h1, h2');
@@ -494,7 +509,7 @@ function findSettingsInjectionHost() {
     if (!ph || isOwnBridgeElement(ph)) continue;
     var pText = (ph.textContent || '').trim();
     if (!/^(Appearance|Application|General)$/i.test(pText)) continue;
-    if (!isElementVisible(ph)) continue;
+    if (!isSettingsHeadingPresent(ph)) continue;
 
     // Walk up to the YU page column (contains header block + children container).
     var walker = ph.parentNode;
@@ -660,16 +675,27 @@ function mountQuickControls() {
   ensureBridgeStyles();
 
   // No floating pill on the chat/Swarm canvas!
-  // Watch for Settings (Appearance / Application) to inject the native Android Tools card.
+  // Watch doc.body (including React portals/dialogs outside #root) so the native
+  // Android Tools card injects reliably on Settings (Appearance / Application / General).
   tryInjectSettingsSection();
   if (typeof global.MutationObserver === 'function') {
-    var root = doc.getElementById('root') || doc.body;
-    if (root) {
-      try {
-        settingsObserver = new global.MutationObserver(scheduleSettingsScan);
-        settingsObserver.observe(root, { childList: true, subtree: true });
-      } catch (_) {}
-    }
+    try {
+      settingsObserver = new global.MutationObserver(scheduleSettingsScan);
+      settingsObserver.observe(doc.body, { childList: true, subtree: true });
+    } catch (_) {}
+  }
+
+  // Re-scan after tab clicks and CSS fade-in transitions in case the heading
+  // was not yet laid out when the initial MutationObserver callback fired.
+  doc.addEventListener('click', function () {
+    scheduleSettingsScan();
+    setTimeout(tryInjectSettingsSection, 350);
+  }, true);
+  doc.addEventListener('transitionend', scheduleSettingsScan, true);
+  doc.addEventListener('animationend', scheduleSettingsScan, true);
+  if (typeof global.addEventListener === 'function') {
+    global.addEventListener('hashchange', scheduleSettingsScan, false);
+    global.addEventListener('popstate', scheduleSettingsScan, false);
   }
 
   // Close programmatic modal when tapping outside.

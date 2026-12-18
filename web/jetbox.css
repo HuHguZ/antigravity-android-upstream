@@ -3466,3 +3466,25 @@ canvas.hiddenCanvasElement {
     z-index: var(--sdk-z-index-tooltip, 1070);
   }
 }
+
+/* Conversation Forking: reliable touch targets & visibility on touchscreens */
+@media (hover: none), (pointer: coarse) {
+  button[aria-label="Fork Conversation"],
+  [data-testid^="fork-"] {
+    touch-action: manipulation;
+  }
+
+  button[aria-label="Fork Conversation"] {
+    min-width: 36px;
+    min-height: 36px;
+    opacity: 1 !important;
+    visibility: visible !important;
+    pointer-events: auto !important;
+  }
+
+  [role="menuitem"]:has([data-testid^="fork-"]),
+  [role="menuitem"][data-testid^="fork-"] {
+    min-height: 40px;
+    touch-action: manipulation;
+  }
+}
