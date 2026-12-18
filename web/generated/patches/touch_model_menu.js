@@ -23,6 +23,7 @@ var CONFIG = {
   // behaviour
   fallbackDelayMs: 70,
   retryDelayMs: 260,
+  maxWaitMs: 600,
   reopenGuardMs: 400
 };
 
@@ -37,7 +38,8 @@ var state = {
   lastOpenAt: 0,
   opens: 0,
   observer: null,
-  scanTimer: 0
+  scanTimer: 0,
+  cancelPendingOpen: null
 };
 
 /**
@@ -113,23 +115,128 @@ function arrowRight(el) {
 
 /**
  * patches/touch_model_menu/open.js - open the effort submenu on tap.
+ *
+ * Uses a bounded MutationObserver so submenu opening reacts immediately when
+ * Base UI mounts/focuses elements under variable CPU load, while keeping
+ * bounded fallback timers as a safety net.
  */
+function isRowReadyForKey(row) {
+  if (!row || !row.isConnected) return false;
+  try {
+    if (document.activeElement === row) return true;
+    if (row.hasAttribute('data-highlighted')) return true;
+    if (row.getAttribute('aria-expanded') === 'true') return true;
+    if (row.getAttribute('tabindex') === '0') return true;
+  } catch (_) {}
+  return false;
+}
+
 function openSubmenu(row) {
   var now = Date.now();
   if (now - state.lastOpenAt < CONFIG.reopenGuardMs) return;
   state.lastOpenAt = now;
   state.opens++;
 
+  if (typeof state.cancelPendingOpen === 'function') {
+    state.cancelPendingOpen();
+  }
+
   focusQuietly(row);
   dispatchPointerSequence(row);
 
-  // Fallback: ArrowRight opens a focused Base UI submenu trigger.
-  setTimeout(function () {
-    if (!optionsOpen()) arrowRight(row);
-  }, CONFIG.fallbackDelayMs);
-  setTimeout(function () {
-    if (!optionsOpen()) arrowRight(row);
-  }, CONFIG.retryDelayMs);
+  if (optionsOpen()) return;
+
+  var done = false;
+  var observer = null;
+  var timers = [];
+  var arrowSentOnMutation = false;
+
+  function cleanup() {
+    if (done) return;
+    done = true;
+    if (observer) {
+      try { observer.disconnect(); } catch (_) {}
+      observer = null;
+    }
+    for (var i = 0; i < timers.length; i++) {
+      clearTimeout(timers[i]);
+    }
+    timers.length = 0;
+    if (row) {
+      try { row.removeEventListener('focus', onFocus, true); } catch (_) {}
+    }
+    if (state.cancelPendingOpen === cleanup) {
+      state.cancelPendingOpen = null;
+    }
+  }
+
+  function tryArrow() {
+    if (done) return;
+    if (optionsOpen()) {
+      cleanup();
+      return;
+    }
+    if (!row || !row.isConnected) {
+      cleanup();
+      return;
+    }
+    focusQuietly(row);
+    arrowRight(row);
+  }
+
+  function onFocus() {
+    if (done) return;
+    if (optionsOpen()) {
+      cleanup();
+      return;
+    }
+    if (!arrowSentOnMutation) {
+      arrowSentOnMutation = true;
+      arrowRight(row);
+    }
+  }
+
+  state.cancelPendingOpen = cleanup;
+
+  if (row) {
+    try { row.addEventListener('focus', onFocus, true); } catch (_) {}
+  }
+
+  if (window.MutationObserver) {
+    var observeRoot = document.body || document.documentElement;
+    if (observeRoot) {
+      try {
+        observer = new MutationObserver(function () {
+          if (done) return;
+          if (optionsOpen()) {
+            cleanup();
+            return;
+          }
+          if (!row || !row.isConnected) {
+            cleanup();
+            return;
+          }
+          if (!arrowSentOnMutation && isRowReadyForKey(row)) {
+            arrowSentOnMutation = true;
+            arrowRight(row);
+          }
+        });
+        observer.observe(observeRoot, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['data-highlighted', 'data-popup-open', 'aria-expanded', 'tabindex']
+        });
+      } catch (_) {
+        observer = null;
+      }
+    }
+  }
+
+  // Bounded fallback timers as a safety net when no DOM mutation precedes key open.
+  timers.push(setTimeout(tryArrow, CONFIG.fallbackDelayMs));
+  timers.push(setTimeout(tryArrow, CONFIG.retryDelayMs));
+  timers.push(setTimeout(cleanup, CONFIG.maxWaitMs || 600));
 }
 
 /**
@@ -164,9 +271,36 @@ function registerRow(row) {
 
 // Trailing debounce: DOM mutates constantly while a reply streams. A rAF scan
 // would run at screen refresh (60-120 Hz); coalesce to one pass.
-var SCAN_DEBOUNCE_MS = 180;
+var SCAN_DEBOUNCE_MS = 80;
+
+function isPanelOpen() {
+  try {
+    return !!document.querySelector(CONFIG.panel);
+  } catch (_) {
+    return false;
+  }
+}
+
+function hasEffortGroups() {
+  try {
+    return !!document.querySelector(CONFIG.effortGroup);
+  } catch (_) {
+    return false;
+  }
+}
+
+function disconnectObserver() {
+  if (state.observer) {
+    try { state.observer.disconnect(); } catch (_) {}
+  }
+}
 
 function scan() {
+  if (!isPanelOpen() && !hasEffortGroups()) {
+    state.groups = 0;
+    disconnectObserver();
+    return;
+  }
   var groups = [];
   try {
     groups = document.querySelectorAll(CONFIG.effortGroup);
@@ -182,11 +316,26 @@ function scan() {
 }
 
 function scheduleScan() {
-  if (state.scanTimer) return;
+  if (state.scanTimer) clearTimeout(state.scanTimer);
   state.scanTimer = setTimeout(function () {
     state.scanTimer = 0;
     scan();
   }, SCAN_DEBOUNCE_MS);
+}
+
+function armPanelObserver() {
+  var root = document.querySelector(CONFIG.root) || document.body || document.documentElement;
+  if (window.MutationObserver && root) {
+    if (!state.observer) {
+      state.observer = new MutationObserver(scheduleScan);
+    }
+    try {
+      state.observer.observe(root, { childList: true, subtree: true });
+    } catch (_) {}
+  }
+  setTimeout(scan, 16);
+  setTimeout(scan, 80);
+  setTimeout(scan, 200);
 }
 
 /**
@@ -194,6 +343,7 @@ function scheduleScan() {
  */
 function install() {
   if (state.installed) return;
+  if (!document || !document.addEventListener) return;
   state.hasTouch = detectTouch();
   state.installed = true;
 
@@ -202,14 +352,22 @@ function install() {
     return;
   }
 
-  scan();
+  var onInteract = function (ev) {
+    var t = ev && ev.target;
+    if (!t || !t.closest) return;
+    if (t.closest(CONFIG.trigger) || t.closest(CONFIG.panel) || isPanelOpen()) {
+      armPanelObserver();
+    }
+  };
 
-  var root = document.querySelector(CONFIG.root) || document.body || document.documentElement;
-  if (window.MutationObserver && root) {
-    state.observer = new MutationObserver(scheduleScan);
-    state.observer.observe(root, { childList: true, subtree: true });
+  document.addEventListener('pointerdown', onInteract, { capture: true, passive: true });
+  document.addEventListener('click', onInteract, { capture: true, passive: true });
+
+  if (isPanelOpen() || hasEffortGroups()) {
+    armPanelObserver();
+    scan();
   }
-  console.log('[agTouchModelMenu] active (rows=' + state.rows + ').');
+  console.log('[agTouchModelMenu] active (on-demand, rows=' + state.rows + ').');
 }
 
 /**

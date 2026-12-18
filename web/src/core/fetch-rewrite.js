@@ -14,7 +14,23 @@
  * The original periodic HEAD ping is not ported (it referenced an undefined
  * helper; see docs/DEADCODE.md).
  */
-var RPC_MARKERS = ['exa.language_server_pb.', 'exa.host_bridge_pb.', '/exa.'];
+var RPC_MARKERS = ['exa.language_server_pb.', 'exa.host_bridge_pb.', '/exa.', '/jetski.'];
+
+function isVoiceHealthUrl(url) {
+  if (!url) return false;
+  var s = String(url);
+  if (/^(blob|data|wss?|chrome-extension):/i.test(s)) return false;
+  if (/^https?:/i.test(s)) {
+    try {
+      var parsed = new URL(s);
+      if (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost') return false;
+      return parsed.pathname === '/voice/health';
+    } catch (_) {
+      return false;
+    }
+  }
+  return /^\/?voice\/health(?:[?#]|$)/i.test(s);
+}
 
 // RPC path (no leading slash) when `url` is a file:// or relative ConnectRPC
 // URL; null for anything else (http(s), blob, data, static assets).
@@ -35,13 +51,49 @@ function installFetchRewrite() {
   if (global.__AG_FETCH_REWRITE__ || typeof global.fetch !== 'function') return;
   var origFetch = global.fetch.bind(global);
 
-  function fetchWithStartupRetry(u, opts, retries) {
-    return origFetch(u, opts).catch(function (err) {
+  function isAborted(err, opts) {
+    if (opts && opts.signal && opts.signal.aborted) return true;
+    if (!err) return false;
+    return err.name === 'AbortError' || (typeof err.message === 'string' && err.message.indexOf('aborted') !== -1);
+  }
+
+  function fetchWithStartupRetry(u, opts, retries, isStream) {
+    var doCall = isStream
+      ? function () { return wrapStreamingFetch(origFetch, u, opts); }
+      : function () { return origFetch(u, opts); };
+    return doCall().catch(function (err) {
+      if (isAborted(err, opts)) {
+        throw err;
+      }
       if (retries > 0) {
         return new Promise(function (resolve) {
           setTimeout(function () {
-            resolve(fetchWithStartupRetry(u, opts, retries - 1));
+            resolve(fetchWithStartupRetry(u, opts, retries - 1, isStream));
           }, 120);
+        });
+      }
+      throw err;
+    });
+  }
+
+  // pYa() in main.js does not retry /voice/health on network errors during cold boot;
+  // retry transient failures so the white Live Voice Call icon appears reliably.
+  function fetchVoiceHealthWithRetry(u, opts, retries) {
+    return origFetch(u, opts).then(function (resp) {
+      if (retries > 0 && resp && (resp.status === 502 || resp.status === 503 || resp.status === 504)) {
+        return new Promise(function (resolve) {
+          setTimeout(function () {
+            resolve(fetchVoiceHealthWithRetry(u, opts, retries - 1));
+          }, 300);
+        });
+      }
+      return resp;
+    }, function (err) {
+      if (retries > 0) {
+        return new Promise(function (resolve) {
+          setTimeout(function () {
+            resolve(fetchVoiceHealthWithRetry(u, opts, retries - 1));
+          }, 300);
         });
       }
       throw err;
@@ -52,6 +104,9 @@ function installFetchRewrite() {
     try {
       // Request object: rebuild against the core origin, keep method/body.
       if (resource && typeof resource === 'object' && typeof resource.url === 'string') {
+        if (isVoiceHealthUrl(resource.url)) {
+          return fetchVoiceHealthWithRetry(resource, init, 15);
+        }
         var rpath = rpcPathFrom(resource.url);
         if (rpath) {
           try {
@@ -59,6 +114,7 @@ function installFetchRewrite() {
             var reqMethod = resource.method || (init && init.method) || 'POST';
             var reqHeaders = new Headers(resource.headers || (init && init.headers) || {});
             ensureCsrf(reqHeaders);
+            var reqSignal = (init && init.signal) || resource.signal;
 
             var bodyPromise;
             if (init && init.body !== undefined) {
@@ -78,17 +134,27 @@ function installFetchRewrite() {
                 method: reqMethod,
                 headers: reqHeaders,
                 body: bodyData,
-                credentials: 'omit'
+                credentials: 'omit',
+                signal: reqSignal
               };
-              return fetchWithStartupRetry(targetUrl, nextOpts, 30);
+              return fetchWithStartupRetry(targetUrl, nextOpts, 30, isStreamingRpc(rpath));
             });
           } catch (e) { warn('fetch rewrite (Request)', e); }
+        }
+        if (isLoopbackRpcUrl(resource.url)) {
+          return wrapStreamingFetch(origFetch, resource, init);
         }
         return origFetch(resource, init);
       }
 
       // String URL: the Connect/grpc-web transport's common path.
       if (typeof resource === 'string') {
+        if (isVoiceHealthUrl(resource)) {
+          var vhUrl = /^https?:/i.test(resource)
+            ? resource
+            : (coreBase() + '/' + resource.replace(/^\/+/, ''));
+          return fetchVoiceHealthWithRetry(vhUrl, init, 15);
+        }
         var path = rpcPathFrom(resource);
         if (path) {
           var url = appendCsrfQuery(coreBase() + '/' + path);
@@ -102,7 +168,10 @@ function installFetchRewrite() {
           }
           next.headers = headers;
 
-          return fetchWithStartupRetry(url, next, 30);
+          return fetchWithStartupRetry(url, next, 30, isStreamingRpc(path));
+        }
+        if (isLoopbackRpcUrl(resource)) {
+          return wrapStreamingFetch(origFetch, resource, init);
         }
       }
     } catch (e) { warn('fetch rewrite', e); }

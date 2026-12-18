@@ -3,6 +3,7 @@
  */
 function install() {
   if (state.installed) return;
+  if (!document || !document.addEventListener) return;
   state.hasTouch = detectTouch();
   state.installed = true;
 
@@ -11,12 +12,20 @@ function install() {
     return;
   }
 
-  scan();
+  var onInteract = function (ev) {
+    var t = ev && ev.target;
+    if (!t || !t.closest) return;
+    if (t.closest(CONFIG.trigger) || t.closest(CONFIG.panel) || isPanelOpen()) {
+      armPanelObserver();
+    }
+  };
 
-  var root = document.querySelector(CONFIG.root) || document.body || document.documentElement;
-  if (window.MutationObserver && root) {
-    state.observer = new MutationObserver(scheduleScan);
-    state.observer.observe(root, { childList: true, subtree: true });
+  document.addEventListener('pointerdown', onInteract, { capture: true, passive: true });
+  document.addEventListener('click', onInteract, { capture: true, passive: true });
+
+  if (isPanelOpen() || hasEffortGroups()) {
+    armPanelObserver();
+    scan();
   }
-  console.log('[agTouchModelMenu] active (rows=' + state.rows + ').');
+  console.log('[agTouchModelMenu] active (on-demand, rows=' + state.rows + ').');
 }

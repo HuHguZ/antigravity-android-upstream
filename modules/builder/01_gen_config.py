@@ -30,6 +30,34 @@ def java_string(value):
     return '"' + escaped + '"'
 
 
+JAVA_KEYWORDS = {
+    "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char",
+    "class", "const", "continue", "default", "do", "double", "else", "enum",
+    "extends", "final", "finally", "float", "for", "goto", "if", "implements",
+    "import", "instanceof", "int", "interface", "long", "native", "new",
+    "package", "private", "protected", "public", "return", "short", "static",
+    "strictfp", "super", "switch", "synchronized", "this", "throw", "throws",
+    "transient", "try", "void", "volatile", "while", "true", "false", "null",
+}
+
+
+def validate_package_id(pkg_id):
+    parts = pkg_id.split(".")
+    if len(parts) < 2:
+        raise ValueError(f"Invalid Android package ID {pkg_id!r}: must have at least two dot-separated segments")
+    for seg in parts:
+        if not re.match(r"^[a-zA-Z][a-zA-Z0-9_]*$", seg) or seg in JAVA_KEYWORDS:
+            raise ValueError(f"Invalid Android package ID segment {seg!r} in {pkg_id!r}")
+    return pkg_id
+
+
+def validate_port(raw, label):
+    val = int(raw)
+    if val < 1024 or val > 65535:
+        raise ValueError(f"Invalid {label} {raw!r}: must be 1024..65535")
+    return str(val)
+
+
 def main():
     build_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(PROJECT_ROOT, "build")
     env_file = os.path.join(PROJECT_ROOT, "config", "app.env")
@@ -50,6 +78,19 @@ def main():
     min_api = env.get("MIN_API", "24")
     target_sdk = env.get("TARGET_SDK", "28")
     is_debug = "true" if is_dev else "false"
+
+    pkg_override = os.environ.get("AGY_PKG_OVERRIDE", "").strip()
+    if pkg_override:
+        app_id = validate_package_id(pkg_override)
+    name_override = os.environ.get("AGY_APP_NAME_OVERRIDE", "").strip()
+    if name_override:
+        app_name = name_override
+    port_override = os.environ.get("AGY_PORT_OVERRIDE", "").strip()
+    if port_override:
+        port = validate_port(port_override, "AGY_PORT_OVERRIDE")
+    gw_port_override = os.environ.get("AGY_GATEWAY_PORT_OVERRIDE", "").strip()
+    if gw_port_override:
+        gw_port = validate_port(gw_port_override, "AGY_GATEWAY_PORT_OVERRIDE")
 
     pkg_dir = os.path.join(build_dir, "gen", *pkg_base.split("."))
     res_values_dir = os.path.join(build_dir, "res", "values")
@@ -97,11 +138,13 @@ def main():
     content = re.sub(r'android:versionName="[^"]+"', f'android:versionName="{app_version_name}"', content)
     content = re.sub(r'android:versionCode="[^"]+"', f'android:versionCode="{app_version_code}"', content)
 
-    if is_dev:
-        content = content.replace('package="com.agy"', 'package="com.agy.dev"')
-        content = content.replace('com.agy.permission.INTERNAL_BROADCAST', 'com.agy.dev.permission.INTERNAL_BROADCAST')
-        content = content.replace('<application', '<application android:debuggable="true"')
-        print(f"[*] Configured DEV manifest: package=com.agy.dev, debuggable=true")
+    if app_id != pkg_base:
+        content = content.replace(f'package="{pkg_base}"', f'package="{app_id}"')
+        content = content.replace(
+            f'{pkg_base}.permission.INTERNAL_BROADCAST',
+            f'{app_id}.permission.INTERNAL_BROADCAST',
+        )
+        print(f"[*] Configured manifest: package={app_id}, name={app_name}, ports={port}/{gw_port}")
 
     with open(target_manifest, "w", encoding="utf-8") as f:
         f.write(content)

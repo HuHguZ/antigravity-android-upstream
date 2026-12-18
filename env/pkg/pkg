@@ -137,9 +137,23 @@ cmd_install() {
     printf 'Reading package lists... Done\n'
     printf 'Building dependency tree... Done\n'
 
-    local to_install=() already_installed=()
+    local to_install=() to_upgrade=() already_installed=()
     for name in "${pkgs[@]}"; do
         if db_exists "$name"; then
+            local cur_ver entry line repo_ver c
+            cur_ver="$(db_get "$name" version)"
+            entry="$(index_lookup "$name")"
+            if [ -n "$entry" ]; then
+                line="${entry#*	}"
+                repo_ver="$(printf '%s' "$line" | cut -f2)"
+                if [ -n "$repo_ver" ] && [ -n "$cur_ver" ]; then
+                    c="$(deb_vercmp "$repo_ver" "$cur_ver")"
+                    if [ "$c" = "1" ]; then
+                        to_upgrade+=("$name")
+                        continue
+                    fi
+                fi
+            fi
             already_installed+=("$name")
         else
             [ -n "$(index_lookup "$name")" ] || [ -n "$(index_provider "$name")" ] \
@@ -153,8 +167,22 @@ cmd_install() {
         printf '%s is already the newest version (%s).\n' "$name" "${cur_ver:-unknown}"
     done
 
+    if [ "${#to_upgrade[@]}" -gt 0 ]; then
+        printf 'The following packages will be upgraded:\n'
+        printf '  %s\n' "${to_upgrade[*]}"
+        local uidx=0
+        for name in "${to_upgrade[@]}"; do
+            uidx=$((uidx + 1))
+            install_one "$name" "$uidx"
+        done
+    fi
+
     if [ "${#to_install[@]}" -eq 0 ]; then
-        printf '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n'
+        if [ "${#to_upgrade[@]}" -eq 0 ]; then
+            printf '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n'
+        else
+            printf '%d upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n' "${#to_upgrade[@]}"
+        fi
         return 0
     fi
 

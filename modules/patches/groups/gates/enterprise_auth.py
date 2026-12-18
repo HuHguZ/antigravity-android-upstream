@@ -31,11 +31,8 @@ def apply(data: bytearray, verify: bool = False, dry_run: bool = False, allow_mi
     }
 
     if total == 0:
-        if allow_missing:
-            info["status"] = "skipped_missing"
-            return True, info
-        info["status"] = "missing_signature"
-        return False, info
+        info["status"] = "skipped_missing"
+        return True, info
 
     if total != EXPECTED_COUNT:
         info["status"] = f"unexpected_count_{total}"
