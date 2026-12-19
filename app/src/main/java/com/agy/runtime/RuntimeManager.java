@@ -20,6 +20,15 @@ public final class RuntimeManager {
 
     public static final String CORE_VERSION = RuntimeConfig.CORE_VERSION;
 
+    private static final String[] REQUIRED_CPU_FEATURES = {
+            "atomics",  // FEAT_LSE     (ARMv8.1-A)
+            "asimdrdm", // FEAT_RDM     (ARMv8.1-A)
+            "fcma",     // FEAT_FCMA    (ARMv8.3-A)
+            "lrcpc",    // FEAT_LRCPC   (ARMv8.3-A)
+            "asimddp",  // FEAT_DotProd (ARMv8.2-A/8.4-A)
+            "ilrcpc"    // FEAT_LRCPC2  (ARMv8.4-A)
+    };
+
     private final Context appContext;
     private final String csrfToken;
     private final RuntimePaths paths;
@@ -114,9 +123,12 @@ public final class RuntimeManager {
         cmd.add(loader.getAbsolutePath());
         cmd.add("--library-path");
         cmd.add(lib.getAbsolutePath());
-        if (lseCompat.isFile()) {
+        if (lseCompat.isFile() && shouldPreloadLseCompat()) {
             cmd.add("--preload");
             cmd.add(lseCompat.getAbsolutePath());
+        } else if (lseCompat.isFile()) {
+            android.util.Log.i("RuntimeManager",
+                    "CPU supports all emulated ARMv8.1+ features; skipping liblse_compat.so preload");
         }
         cmd.add(core.getAbsolutePath());
         cmd.add("--standalone");
@@ -144,6 +156,70 @@ public final class RuntimeManager {
 
     public void applyEnvironment(ProcessBuilder pb) {
         CoreEnvironment.apply(this, pb);
+    }
+
+    /**
+     * Returns true if {@code cpuInfo} reports at least one {@code Features} line
+     * and every reported core lists all instruction-set features emulated by
+     * {@code liblse_compat.so}.
+     */
+    static boolean hasAllEmulatedCpuFeatures(String cpuInfo) {
+        if (cpuInfo == null || cpuInfo.isEmpty()) {
+            return false;
+        }
+        boolean sawFeaturesLine = false;
+        String[] lines = cpuInfo.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            int colon = line.indexOf(':');
+            if (colon <= 0) {
+                continue;
+            }
+            if (!"Features".equals(line.substring(0, colon).trim())) {
+                continue;
+            }
+            sawFeaturesLine = true;
+            String featuresText = line.substring(colon + 1).trim();
+            if (featuresText.isEmpty()) {
+                return false;
+            }
+            java.util.Set<String> present = new java.util.HashSet<>();
+            String[] tokens = featuresText.split("\\s+");
+            for (int j = 0; j < tokens.length; j++) {
+                if (!tokens[j].isEmpty()) {
+                    present.add(tokens[j]);
+                }
+            }
+            for (int j = 0; j < REQUIRED_CPU_FEATURES.length; j++) {
+                if (!present.contains(REQUIRED_CPU_FEATURES[j])) {
+                    return false;
+                }
+            }
+        }
+        return sawFeaturesLine;
+    }
+
+    /** Fails closed (returns true) if CPU capabilities cannot be verified. */
+    private static boolean shouldPreloadLseCompat() {
+        try {
+            File cpuInfoFile = new File("/proc/cpuinfo");
+            if (!cpuInfoFile.isFile() || !cpuInfoFile.canRead()) {
+                return true;
+            }
+            StringBuilder sb = new StringBuilder(1024);
+            try (java.io.BufferedReader br = new java.io.BufferedReader(
+                    new java.io.FileReader(cpuInfoFile))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (line.startsWith("Features")) {
+                        sb.append(line).append('\n');
+                    }
+                }
+            }
+            return !hasAllEmulatedCpuFeatures(sb.toString());
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     // ---- network config ---------------------------------------------------
