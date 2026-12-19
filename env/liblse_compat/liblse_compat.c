@@ -6,11 +6,31 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/auxv.h>
+#include <sys/mman.h>
 #include <dlfcn.h>
 
 #ifndef HWCAP_ATOMICS
-#define HWCAP_ATOMICS (1 << 8)
+#define HWCAP_ATOMICS  (1UL << 8)
 #endif
+#ifndef HWCAP_ASIMDRDM
+#define HWCAP_ASIMDRDM (1UL << 12)
+#endif
+#ifndef HWCAP_FCMA
+#define HWCAP_FCMA     (1UL << 14)
+#endif
+#ifndef HWCAP_LRCPC
+#define HWCAP_LRCPC    (1UL << 15)
+#endif
+#ifndef HWCAP_ASIMDDP
+#define HWCAP_ASIMDDP  (1UL << 20)
+#endif
+#ifndef HWCAP_ILRCPC
+#define HWCAP_ILRCPC   (1UL << 26)
+#endif
+
+#define LSE_COMPAT_REQUIRED_HWCAPS \
+    (HWCAP_ATOMICS | HWCAP_ASIMDRDM | HWCAP_FCMA | \
+     HWCAP_LRCPC | HWCAP_ASIMDDP | HWCAP_ILRCPC)
 
 /* Linux kernel sigaction structure for AArch64 rt_sigaction syscall (134) */
 struct kernel_sigaction {
@@ -51,6 +71,403 @@ static struct fpsimd_ctx_local *get_fpsimd_ctx(ucontext_t *uc) {
 
 static struct sigaction old_sigill_act;
 static bool lse_handler_installed = false;
+static unsigned long detected_hwcap = 0;
+static uintptr_t lse_page_size = 4096;
+
+#define MAX_STUB_SLABS 64
+#define STUB_SLAB_SIZE 65536
+
+struct stub_slab {
+    uintptr_t base;
+    size_t used;
+    size_t cap;
+};
+
+static struct stub_slab stub_slabs[MAX_STUB_SLABS];
+static unsigned num_stub_slabs = 0;
+static volatile int patch_lock = 0;
+
+static inline void patch_lock_acquire(void) {
+    while (__atomic_exchange_n(&patch_lock, 1, __ATOMIC_ACQUIRE) != 0) {
+        __asm__ volatile("yield" ::: "memory");
+    }
+}
+
+static inline void patch_lock_release(void) {
+    __atomic_store_n(&patch_lock, 0, __ATOMIC_RELEASE);
+}
+
+static inline bool in_b_range(uintptr_t from, uintptr_t to) {
+    int64_t diff = (int64_t)(to - from);
+    return ((diff & 3) == 0) && (diff >= -(1LL << 27)) && (diff < (1LL << 27));
+}
+
+static inline bool enc_b(uintptr_t from, uintptr_t to, uint32_t *out) {
+    if (!in_b_range(from, to)) {
+        return false;
+    }
+    int64_t diff = (int64_t)(to - from);
+    *out = 0x14000000U | (((uint32_t)(diff >> 2)) & 0x03FFFFFFU);
+    return true;
+}
+
+static inline uint32_t enc_b_cond(uint32_t cond, int32_t insn_off) {
+    return 0x54000000U | (((uint32_t)insn_off & 0x7FFFFU) << 5) | (cond & 0xFU);
+}
+
+static inline uint32_t enc_cbnz_w(unsigned rt, int32_t insn_off) {
+    return 0x35000000U | (((uint32_t)insn_off & 0x7FFFFU) << 5) | (rt & 0x1FU);
+}
+
+static inline uint32_t enc_ldar(unsigned sz, unsigned rn, unsigned rt) {
+    return (sz << 30) | 0x08DFFC00U | (rn << 5) | rt;
+}
+
+static inline uint32_t enc_ldxr(unsigned sz, bool acq, unsigned rn, unsigned rt) {
+    return (sz << 30) | (acq ? 0x085FFC00U : 0x085F7C00U) | (rn << 5) | rt;
+}
+
+static inline uint32_t enc_stxr(unsigned sz, bool rel, unsigned rs_status, unsigned rn, unsigned rt_val) {
+    return (sz << 30) | (rel ? 0x0800FC00U : 0x08007C00U) | (rs_status << 16) | (rn << 5) | rt_val;
+}
+
+static inline uint32_t enc_stp_pre(unsigned rt1, unsigned rt2, int32_t imm7) {
+    return 0xA9800000U | (((uint32_t)imm7 & 0x7FU) << 15) | (rt2 << 10) | (31U << 5) | rt1;
+}
+
+static inline uint32_t enc_stp_off(unsigned rt1, unsigned rt2, int32_t imm7) {
+    return 0xA9000000U | (((uint32_t)imm7 & 0x7FU) << 15) | (rt2 << 10) | (31U << 5) | rt1;
+}
+
+static inline uint32_t enc_ldp_post(unsigned rt1, unsigned rt2, int32_t imm7) {
+    return 0xA8C00000U | (((uint32_t)imm7 & 0x7FU) << 15) | (rt2 << 10) | (31U << 5) | rt1;
+}
+
+static inline uint32_t enc_ldp_off(unsigned rt1, unsigned rt2, int32_t imm7) {
+    return 0xA9400000U | (((uint32_t)imm7 & 0x7FU) << 15) | (rt2 << 10) | (31U << 5) | rt1;
+}
+
+static inline uint32_t enc_add_sp_imm(unsigned rd, uint32_t imm12) {
+    return 0x91000000U | ((imm12 & 0xFFFU) << 10) | (31U << 5) | rd;
+}
+
+static inline uint32_t enc_mov_x(unsigned rd, unsigned rm) {
+    return 0xAA0003E0U | (rm << 16) | rd;
+}
+
+static inline uint32_t enc_add_reg(bool is64, unsigned rd, unsigned rn, unsigned rm) {
+    return (is64 ? 0x8B000000U : 0x0B000000U) | (rm << 16) | (rn << 5) | rd;
+}
+
+static inline uint32_t enc_bic_reg(bool is64, unsigned rd, unsigned rn, unsigned rm) {
+    return (is64 ? 0x8A200000U : 0x0A200000U) | (rm << 16) | (rn << 5) | rd;
+}
+
+static inline uint32_t enc_eor_reg(bool is64, unsigned rd, unsigned rn, unsigned rm) {
+    return (is64 ? 0xCA000000U : 0x4A000000U) | (rm << 16) | (rn << 5) | rd;
+}
+
+static inline uint32_t enc_orr_reg(bool is64, unsigned rd, unsigned rn, unsigned rm) {
+    return (is64 ? 0xAA000000U : 0x2A000000U) | (rm << 16) | (rn << 5) | rd;
+}
+
+static inline uint32_t enc_cmp_reg(bool is64, unsigned rn, unsigned rm) {
+    return (is64 ? 0xEB00001FU : 0x6B00001FU) | (rm << 16) | (rn << 5);
+}
+
+static inline uint32_t enc_csel(bool is64, unsigned rd, unsigned rn, unsigned rm, uint32_t cond) {
+    return (is64 ? 0x9A800000U : 0x1A800000U) | (rm << 16) | ((cond & 0xFU) << 12) | (rn << 5) | rd;
+}
+
+static inline uint32_t enc_sxt(unsigned sz, unsigned rd, unsigned rn) {
+    return 0x13000000U | (((sz == 0) ? 7U : 15U) << 10) | (rn << 5) | rd;
+}
+
+static inline uint32_t enc_uxt(unsigned sz, unsigned rd, unsigned rn) {
+    return 0x53000000U | (((sz == 0) ? 7U : 15U) << 10) | (rn << 5) | rd;
+}
+
+static inline uint32_t enc_mrs_nzcv(unsigned rt) {
+    return 0xD53B4200U | (rt & 0x1FU);
+}
+
+static inline uint32_t enc_msr_nzcv(unsigned rt) {
+    return 0xD51B4200U | (rt & 0x1FU);
+}
+
+static void pick_scratch4(unsigned r1, unsigned r2, unsigned r3, unsigned out[4]) {
+    unsigned n = 0;
+    for (unsigned r = 9; r <= 17 && n < 4; r++) {
+        if (r != r1 && r != r2 && r != r3) {
+            out[n++] = r;
+        }
+    }
+}
+
+static uintptr_t alloc_stub_near(uintptr_t pc, size_t n_insns) {
+    size_t need = n_insns * 4;
+    for (unsigned i = 0; i < num_stub_slabs; i++) {
+        struct stub_slab *s = &stub_slabs[i];
+        if (s->used + need <= s->cap) {
+            uintptr_t addr = s->base + s->used;
+            if (in_b_range(pc, addr) && in_b_range(addr + need - 4, pc + 4)) {
+                s->used += need;
+                return addr;
+            }
+        }
+    }
+
+    if (num_stub_slabs >= MAX_STUB_SLABS) {
+        return 0;
+    }
+
+    static const int64_t offsets[] = {
+        -0x00100000LL,  0x00100000LL,
+        -0x00200000LL,  0x00200000LL,
+        -0x00400000LL,  0x00400000LL,
+        -0x00800000LL,  0x00800000LL,
+        -0x01000000LL,  0x01000000LL,
+        -0x02000000LL,  0x02000000LL,
+        -0x04000000LL,  0x04000000LL,
+        -0x06000000LL,  0x06000000LL,
+        -0x07800000LL,  0x07800000LL
+    };
+
+    uintptr_t pc_page = pc & ~(lse_page_size - 1);
+    for (size_t i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++) {
+        int64_t hint_val = (int64_t)pc_page + offsets[i];
+        if (hint_val <= 0) {
+            continue;
+        }
+        uintptr_t hint = (uintptr_t)hint_val & ~(lse_page_size - 1);
+        void *p = mmap((void *)hint, STUB_SLAB_SIZE,
+                       PROT_READ | PROT_WRITE | PROT_EXEC,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) {
+            return 0; // RWX anonymous mapping unavailable; fall back to emulate_*
+        }
+        uintptr_t base = (uintptr_t)p;
+        if (in_b_range(pc, base) && in_b_range(base + STUB_SLAB_SIZE - 4, pc + 4)) {
+            struct stub_slab *s = &stub_slabs[num_stub_slabs++];
+            s->base = base;
+            s->used = need;
+            s->cap = STUB_SLAB_SIZE;
+            return base;
+        }
+        munmap(p, STUB_SLAB_SIZE);
+    }
+
+    return 0;
+}
+
+static size_t build_rewrite_stub(uint32_t insn, uint32_t buf[24]) {
+    unsigned sz = (insn >> 30) & 3;
+    bool is64 = (sz == 3);
+    size_t n = 0;
+
+    // Pattern 1: LDADD/LDCLR/LDEOR/LDSET/LDSMAX/LDSMIN/LDUMAX/LDUMIN/SWP
+    if (((insn >> 24) & 0x3F) == 0x38 && ((insn >> 21) & 1) == 1 && ((insn >> 10) & 3) == 0) {
+        bool acq = ((insn >> 23) & 1) != 0;
+        bool rel = ((insn >> 22) & 1) != 0;
+        unsigned rs = (insn >> 16) & 0x1F;
+        unsigned rn = (insn >> 5) & 0x1F;
+        unsigned rt = insn & 0x1F;
+        unsigned op_bits = (insn >> 12) & 0xF;
+        if (op_bits > 8) {
+            return 0;
+        }
+        bool needs_nzcv = (op_bits >= 4 && op_bits <= 7);
+        if (needs_nzcv && rn == 31) {
+            return 0; // Fall back for rare SP-based min/max atomics
+        }
+
+        unsigned s[4];
+        pick_scratch4(rs, rn, rt, s);
+        unsigned s0 = s[0], s1 = s[1], s2 = s[2], s3 = s[3];
+
+        buf[n++] = enc_stp_pre(s0, s1, -4); // sp -= 32
+        buf[n++] = enc_stp_off(s2, s3, 2);  // [sp+16]
+
+        unsigned base = rn;
+        if (rn == 31) {
+            buf[n++] = enc_add_sp_imm(s3, 32);
+            base = s3;
+        } else if (needs_nzcv) {
+            buf[n++] = enc_mrs_nzcv(s3);
+        }
+
+        size_t loop_idx = n;
+        buf[n++] = enc_ldxr(sz, acq, base, s0);
+
+        if (op_bits == 0) {
+            buf[n++] = enc_add_reg(is64, s1, s0, rs);
+            buf[n++] = enc_stxr(sz, rel, s2, base, s1);
+        } else if (op_bits == 1) {
+            buf[n++] = enc_bic_reg(is64, s1, s0, rs);
+            buf[n++] = enc_stxr(sz, rel, s2, base, s1);
+        } else if (op_bits == 2) {
+            buf[n++] = enc_eor_reg(is64, s1, s0, rs);
+            buf[n++] = enc_stxr(sz, rel, s2, base, s1);
+        } else if (op_bits == 3) {
+            buf[n++] = enc_orr_reg(is64, s1, s0, rs);
+            buf[n++] = enc_stxr(sz, rel, s2, base, s1);
+        } else if (op_bits == 8) {
+            buf[n++] = enc_stxr(sz, rel, s2, base, rs);
+        } else {
+            uint32_t cond = (op_bits == 4) ? 0xCU : /* GT (signed max) */
+                            (op_bits == 5) ? 0xBU : /* LT (signed min) */
+                            (op_bits == 6) ? 0x8U : /* HI (unsigned max) */
+                                             0x3U;  /* LO (unsigned min) */
+            bool is_signed = (op_bits == 4 || op_bits == 5);
+            if (sz < 2) {
+                if (is_signed) {
+                    buf[n++] = enc_sxt(sz, s2, s0);
+                    buf[n++] = enc_sxt(sz, s1, rs);
+                    buf[n++] = enc_cmp_reg(false, s2, s1);
+                    buf[n++] = enc_csel(false, s1, s2, s1, cond);
+                } else {
+                    buf[n++] = enc_uxt(sz, s1, rs);
+                    buf[n++] = enc_cmp_reg(false, s0, s1);
+                    buf[n++] = enc_csel(false, s1, s0, s1, cond);
+                }
+            } else {
+                buf[n++] = enc_cmp_reg(is64, s0, rs);
+                buf[n++] = enc_csel(is64, s1, s0, rs, cond);
+            }
+            buf[n++] = enc_stxr(sz, rel, s2, base, s1);
+        }
+
+        size_t cbnz_idx = n;
+        buf[n++] = enc_cbnz_w(s2, (int32_t)(loop_idx - cbnz_idx));
+
+        if (rt != 31) {
+            buf[n++] = enc_mov_x(rt, s0);
+        }
+        if (needs_nzcv) {
+            buf[n++] = enc_msr_nzcv(s3);
+        }
+        buf[n++] = enc_ldp_off(s2, s3, 2);
+        buf[n++] = enc_ldp_post(s0, s1, 4);
+        buf[n++] = 0; // Placeholder for B (pc + 4)
+        return n;
+    }
+
+    // Pattern 2: CAS, CASA, CASL, CASAL
+    if (((insn >> 24) & 0x3F) == 0x08 && ((insn >> 23) & 1) == 1 && ((insn >> 21) & 1) == 1 && ((insn >> 10) & 0x1F) == 0x1F) {
+        bool acq = ((insn >> 22) & 1) != 0;
+        bool rel = ((insn >> 15) & 1) != 0;
+        unsigned rs = (insn >> 16) & 0x1F;
+        unsigned rn = (insn >> 5) & 0x1F;
+        unsigned rt = insn & 0x1F;
+        if (rn == 31) {
+            return 0; // Fall back for rare SP-based CAS
+        }
+
+        unsigned s[4];
+        pick_scratch4(rs, rn, rt, s);
+        unsigned s0 = s[0], s1 = s[1], s2 = s[2], s3 = s[3];
+
+        buf[n++] = enc_stp_pre(s0, s1, -4); // sp -= 32
+        buf[n++] = enc_stp_off(s2, s3, 2);  // [sp+16]
+        buf[n++] = enc_mrs_nzcv(s3);
+
+        size_t loop_idx = n;
+        buf[n++] = enc_ldxr(sz, acq, rn, s0);
+        if (sz < 2) {
+            buf[n++] = enc_uxt(sz, s1, rs);
+            buf[n++] = enc_cmp_reg(false, s0, s1);
+        } else {
+            buf[n++] = enc_cmp_reg(is64, s0, rs);
+        }
+        size_t bne_idx = n++;
+        buf[n++] = enc_stxr(sz, rel, s2, rn, rt);
+        size_t cbnz_idx = n;
+        buf[n++] = enc_cbnz_w(s2, (int32_t)(loop_idx - cbnz_idx));
+        size_t bdone_idx = n++;
+
+        size_t fail_idx = n;
+        buf[n++] = 0xD5033F5FU; // clrex
+
+        size_t done_idx = n;
+        buf[bne_idx] = enc_b_cond(0x1U, (int32_t)(fail_idx - bne_idx)); // b.ne fail
+        buf[bdone_idx] = 0x14000000U | ((uint32_t)(done_idx - bdone_idx) & 0x03FFFFFFU);
+
+        if (rs != 31) {
+            buf[n++] = enc_mov_x(rs, s0);
+        }
+        buf[n++] = enc_msr_nzcv(s3);
+        buf[n++] = enc_ldp_off(s2, s3, 2);
+        buf[n++] = enc_ldp_post(s0, s1, 4);
+        buf[n++] = 0; // Placeholder for B (pc + 4)
+        return n;
+    }
+
+    return 0;
+}
+
+static bool try_rewrite_insn(uintptr_t pc, uint32_t insn) {
+    // Tier A: LDAPR* -> single-instruction in-place LDAR* (zero stub, zero branch)
+    if ((insn & 0x3FFFFC00U) == 0x38BFC000U) {
+        unsigned sz = (insn >> 30) & 3;
+        unsigned rn = (insn >> 5) & 0x1F;
+        unsigned rt = insn & 0x1F;
+        uint32_t ldar_insn = enc_ldar(sz, rn, rt);
+        uintptr_t page = pc & ~(lse_page_size - 1);
+
+        patch_lock_acquire();
+        if (*(volatile uint32_t *)pc != insn) {
+            patch_lock_release();
+            __asm__ volatile("isb" ::: "memory");
+            return true;
+        }
+        if (mprotect((void *)page, lse_page_size, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+            patch_lock_release();
+            return false;
+        }
+        __atomic_store_n((uint32_t *)pc, ldar_insn, __ATOMIC_RELEASE);
+        __builtin___clear_cache((char *)pc, (char *)pc + 4);
+        mprotect((void *)page, lse_page_size, PROT_READ | PROT_EXEC);
+        patch_lock_release();
+        return true;
+    }
+
+    // Tier B: Per-PC native ldxr/stxr stub via B stub (+/-128 MiB)
+    uint32_t buf[24];
+    size_t n = build_rewrite_stub(insn, buf);
+    if (n == 0) {
+        return false;
+    }
+
+    uintptr_t page = pc & ~(lse_page_size - 1);
+    patch_lock_acquire();
+    if (*(volatile uint32_t *)pc != insn) {
+        patch_lock_release();
+        __asm__ volatile("isb" ::: "memory");
+        return true;
+    }
+    if (mprotect((void *)page, lse_page_size, PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        patch_lock_release();
+        return false;
+    }
+
+    uintptr_t stub_addr = alloc_stub_near(pc, n);
+    uint32_t branch_insn = 0;
+    if (!stub_addr
+        || !enc_b(stub_addr + (n - 1) * 4, pc + 4, &buf[n - 1])
+        || !enc_b(pc, stub_addr, &branch_insn)) {
+        mprotect((void *)page, lse_page_size, PROT_READ | PROT_EXEC);
+        patch_lock_release();
+        return false;
+    }
+
+    memcpy((void *)stub_addr, buf, n * 4);
+    __builtin___clear_cache((char *)stub_addr, (char *)(stub_addr + n * 4));
+    __atomic_store_n((uint32_t *)pc, branch_insn, __ATOMIC_RELEASE);
+    __builtin___clear_cache((char *)pc, (char *)pc + 4);
+    mprotect((void *)page, lse_page_size, PROT_READ | PROT_EXEC);
+    patch_lock_release();
+    return true;
+}
 
 static void log_raw(const char *s) {
     const char *p = s;
@@ -102,28 +519,28 @@ static inline void set_reg(ucontext_t *uc, unsigned reg, uint64_t val, unsigned 
     }
 }
 
-#define EMULATE_OP(ptr_type, s_type, ptr, s_val, opc, old_out) do { \
+#define EMULATE_OP_ORD(ptr_type, s_type, ptr, s_val, opc, old_out, ORD) do { \
     ptr_type *p = (ptr_type *)(ptr); \
     ptr_type s = (ptr_type)(s_val); \
     ptr_type old; \
     switch (opc) { \
         case 0: /* LDADD / STADD */ \
-            old = __atomic_fetch_add(p, s, __ATOMIC_SEQ_CST); \
+            old = __atomic_fetch_add(p, s, ORD); \
             break; \
         case 1: /* LDCLR / STCLR */ \
-            old = __atomic_fetch_and(p, ~s, __ATOMIC_SEQ_CST); \
+            old = __atomic_fetch_and(p, ~s, ORD); \
             break; \
         case 2: /* LDEOR / STEOR */ \
-            old = __atomic_fetch_xor(p, s, __ATOMIC_SEQ_CST); \
+            old = __atomic_fetch_xor(p, s, ORD); \
             break; \
         case 3: /* LDSET / STSET */ \
-            old = __atomic_fetch_or(p, s, __ATOMIC_SEQ_CST); \
+            old = __atomic_fetch_or(p, s, ORD); \
             break; \
         case 4: { /* LDSMAX / STSMAX (signed) */ \
-            ptr_type cur = __atomic_load_n(p, __ATOMIC_SEQ_CST); \
+            ptr_type cur = __atomic_load_n(p, __ATOMIC_RELAXED); \
             while (1) { \
                 ptr_type des = ((s_type)cur > (s_type)s) ? cur : s; \
-                if (__atomic_compare_exchange_n(p, &cur, des, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) { \
+                if (__atomic_compare_exchange_n(p, &cur, des, true, ORD, __ATOMIC_RELAXED)) { \
                     old = cur; \
                     break; \
                 } \
@@ -131,10 +548,10 @@ static inline void set_reg(ucontext_t *uc, unsigned reg, uint64_t val, unsigned 
             break; \
         } \
         case 5: { /* LDSMIN / STSMIN (signed) */ \
-            ptr_type cur = __atomic_load_n(p, __ATOMIC_SEQ_CST); \
+            ptr_type cur = __atomic_load_n(p, __ATOMIC_RELAXED); \
             while (1) { \
                 ptr_type des = ((s_type)cur < (s_type)s) ? cur : s; \
-                if (__atomic_compare_exchange_n(p, &cur, des, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) { \
+                if (__atomic_compare_exchange_n(p, &cur, des, true, ORD, __ATOMIC_RELAXED)) { \
                     old = cur; \
                     break; \
                 } \
@@ -142,10 +559,10 @@ static inline void set_reg(ucontext_t *uc, unsigned reg, uint64_t val, unsigned 
             break; \
         } \
         case 6: { /* LDUMAX / STUMAX (unsigned) */ \
-            ptr_type cur = __atomic_load_n(p, __ATOMIC_SEQ_CST); \
+            ptr_type cur = __atomic_load_n(p, __ATOMIC_RELAXED); \
             while (1) { \
                 ptr_type des = (cur > s) ? cur : s; \
-                if (__atomic_compare_exchange_n(p, &cur, des, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) { \
+                if (__atomic_compare_exchange_n(p, &cur, des, true, ORD, __ATOMIC_RELAXED)) { \
                     old = cur; \
                     break; \
                 } \
@@ -153,10 +570,10 @@ static inline void set_reg(ucontext_t *uc, unsigned reg, uint64_t val, unsigned 
             break; \
         } \
         case 7: { /* LDUMIN / STUMIN (unsigned) */ \
-            ptr_type cur = __atomic_load_n(p, __ATOMIC_SEQ_CST); \
+            ptr_type cur = __atomic_load_n(p, __ATOMIC_RELAXED); \
             while (1) { \
                 ptr_type des = (cur < s) ? cur : s; \
-                if (__atomic_compare_exchange_n(p, &cur, des, true, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) { \
+                if (__atomic_compare_exchange_n(p, &cur, des, true, ORD, __ATOMIC_RELAXED)) { \
                     old = cur; \
                     break; \
                 } \
@@ -164,7 +581,7 @@ static inline void set_reg(ucontext_t *uc, unsigned reg, uint64_t val, unsigned 
             break; \
         } \
         case 8: /* SWP */ \
-            old = __atomic_exchange_n(p, s, __ATOMIC_SEQ_CST); \
+            old = __atomic_exchange_n(p, s, ORD); \
             break; \
         default: \
             return false; \
@@ -172,11 +589,31 @@ static inline void set_reg(ucontext_t *uc, unsigned reg, uint64_t val, unsigned 
     *(old_out) = (uint64_t)old; \
 } while (0)
 
-#define EMULATE_CAS(ptr_type, ptr, compare_val, new_val, old_out) do { \
+#define EMULATE_OP(ptr_type, s_type, ptr, s_val, opc, old_out, acq, rel) do { \
+    if ((acq) && (rel)) { \
+        EMULATE_OP_ORD(ptr_type, s_type, ptr, s_val, opc, old_out, __ATOMIC_ACQ_REL); \
+    } else if (acq) { \
+        EMULATE_OP_ORD(ptr_type, s_type, ptr, s_val, opc, old_out, __ATOMIC_ACQUIRE); \
+    } else if (rel) { \
+        EMULATE_OP_ORD(ptr_type, s_type, ptr, s_val, opc, old_out, __ATOMIC_RELEASE); \
+    } else { \
+        EMULATE_OP_ORD(ptr_type, s_type, ptr, s_val, opc, old_out, __ATOMIC_RELAXED); \
+    } \
+} while (0)
+
+#define EMULATE_CAS(ptr_type, ptr, compare_val, new_val, old_out, acq, rel) do { \
     ptr_type *p = (ptr_type *)(ptr); \
     ptr_type expected = (ptr_type)(compare_val); \
     ptr_type desired = (ptr_type)(new_val); \
-    __atomic_compare_exchange_n(p, &expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); \
+    if ((acq) && (rel)) { \
+        __atomic_compare_exchange_n(p, &expected, desired, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE); \
+    } else if (acq) { \
+        __atomic_compare_exchange_n(p, &expected, desired, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE); \
+    } else if (rel) { \
+        __atomic_compare_exchange_n(p, &expected, desired, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED); \
+    } else { \
+        __atomic_compare_exchange_n(p, &expected, desired, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED); \
+    } \
     *(old_out) = (uint64_t)expected; \
 } while (0)
 
@@ -208,6 +645,8 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
     // Pattern 1: Atomic memory operations (LDADD, LDCLR, LDEOR, LDSET, SWP, LDSMAX, LDSMIN, LDUMAX, LDUMIN)
     // Bits 29..24 = 111000 (0x38), Bit 21 = 1, Bits 11..10 = 00
     if (((insn >> 24) & 0x3F) == 0x38 && ((insn >> 21) & 1) == 1 && ((insn >> 10) & 3) == 0) {
+        bool acq = ((insn >> 23) & 1) != 0;
+        bool rel = ((insn >> 22) & 1) != 0;
         unsigned rs = (insn >> 16) & 0x1F;
         unsigned rn = (insn >> 5) & 0x1F;
         unsigned rt = insn & 0x1F;
@@ -219,16 +658,16 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
 
         switch (sz) {
             case 0:
-                EMULATE_OP(uint8_t, int8_t, addr, s_val, op_bits, &old_val);
+                EMULATE_OP(uint8_t, int8_t, addr, s_val, op_bits, &old_val, acq, rel);
                 break;
             case 1:
-                EMULATE_OP(uint16_t, int16_t, addr, s_val, op_bits, &old_val);
+                EMULATE_OP(uint16_t, int16_t, addr, s_val, op_bits, &old_val, acq, rel);
                 break;
             case 2:
-                EMULATE_OP(uint32_t, int32_t, addr, s_val, op_bits, &old_val);
+                EMULATE_OP(uint32_t, int32_t, addr, s_val, op_bits, &old_val, acq, rel);
                 break;
             case 3:
-                EMULATE_OP(uint64_t, int64_t, addr, s_val, op_bits, &old_val);
+                EMULATE_OP(uint64_t, int64_t, addr, s_val, op_bits, &old_val, acq, rel);
                 break;
             default:
                 return false;
@@ -243,6 +682,8 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
     // Pattern 2: Compare and Swap (CAS, CASA, CASL, CASAL)
     // Bits 29..24 = 001000 (0x08), Bit 23 = 1, Bit 21 = 1, Bits 14..10 = 11111 (0x1F)
     if (((insn >> 24) & 0x3F) == 0x08 && ((insn >> 23) & 1) == 1 && ((insn >> 21) & 1) == 1 && ((insn >> 10) & 0x1F) == 0x1F) {
+        bool acq = ((insn >> 22) & 1) != 0; // L bit (Acquire)
+        bool rel = ((insn >> 15) & 1) != 0; // o0 bit (Release)
         unsigned rs = (insn >> 16) & 0x1F; // compare value & destination for old value
         unsigned rn = (insn >> 5) & 0x1F;  // memory address
         unsigned rt = insn & 0x1F;         // new value to store
@@ -254,16 +695,16 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
 
         switch (sz) {
             case 0:
-                EMULATE_CAS(uint8_t, addr, compare_val, new_val, &old_val);
+                EMULATE_CAS(uint8_t, addr, compare_val, new_val, &old_val, acq, rel);
                 break;
             case 1:
-                EMULATE_CAS(uint16_t, addr, compare_val, new_val, &old_val);
+                EMULATE_CAS(uint16_t, addr, compare_val, new_val, &old_val, acq, rel);
                 break;
             case 2:
-                EMULATE_CAS(uint32_t, addr, compare_val, new_val, &old_val);
+                EMULATE_CAS(uint32_t, addr, compare_val, new_val, &old_val, acq, rel);
                 break;
             case 3:
-                EMULATE_CAS(uint64_t, addr, compare_val, new_val, &old_val);
+                EMULATE_CAS(uint64_t, addr, compare_val, new_val, &old_val, acq, rel);
                 break;
             default:
                 return false;
@@ -278,6 +719,8 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
     // Pattern 3: Compare and Swap Pair (CASP, CASPA, CASPL, CASPAL)
     // Bits 29..24 = 001000 (0x08), Bit 23 = 0, Bit 21 = 1, Bits 14..10 = 11111 (0x1F)
     if (((insn >> 24) & 0x3F) == 0x08 && ((insn >> 23) & 1) == 0 && ((insn >> 21) & 1) == 1 && ((insn >> 10) & 0x1F) == 0x1F) {
+        bool acq = ((insn >> 22) & 1) != 0; // L bit (Acquire)
+        bool rel = ((insn >> 15) & 1) != 0; // o0 bit (Release)
         unsigned rs = ((insn >> 16) & 0x1F) & ~1U; // even register
         unsigned rn = (insn >> 5) & 0x1F;
         unsigned rt = (insn & 0x1F) & ~1U;         // even register
@@ -289,7 +732,7 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
             uint64_t compare_val = (get_reg(uc, rs + 1, false) << 32) | (get_reg(uc, rs, false) & 0xFFFFFFFFULL);
             uint64_t new_val = (get_reg(uc, rt + 1, false) << 32) | (get_reg(uc, rt, false) & 0xFFFFFFFFULL);
             uint64_t old_val = 0;
-            EMULATE_CAS(uint64_t, addr, compare_val, new_val, &old_val);
+            EMULATE_CAS(uint64_t, addr, compare_val, new_val, &old_val, acq, rel);
             set_reg(uc, rs, old_val & 0xFFFFFFFFULL, 2);
             set_reg(uc, rs + 1, (old_val >> 32) & 0xFFFFFFFFULL, 2);
             return true;
@@ -297,7 +740,15 @@ static bool emulate_lse(ucontext_t *uc, uint32_t insn) {
             unsigned __int128 *p = (unsigned __int128 *)addr;
             unsigned __int128 compare_val = (((unsigned __int128)get_reg(uc, rs + 1, false)) << 64) | get_reg(uc, rs, false);
             unsigned __int128 new_val = (((unsigned __int128)get_reg(uc, rt + 1, false)) << 64) | get_reg(uc, rt, false);
-            __atomic_compare_exchange_n(p, &compare_val, new_val, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+            if (acq && rel) {
+                __atomic_compare_exchange_n(p, &compare_val, new_val, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            } else if (acq) {
+                __atomic_compare_exchange_n(p, &compare_val, new_val, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE);
+            } else if (rel) {
+                __atomic_compare_exchange_n(p, &compare_val, new_val, false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+            } else {
+                __atomic_compare_exchange_n(p, &compare_val, new_val, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+            }
             set_reg(uc, rs, (uint64_t)compare_val, 3);
             set_reg(uc, rs + 1, (uint64_t)(compare_val >> 64), 3);
             return true;
@@ -734,6 +1185,10 @@ static void sigill_handler(int sig, siginfo_t *info, void *ucontext) {
     uintptr_t pc = uc->uc_mcontext.pc;
     uint32_t insn = *(uint32_t *)pc;
 
+    if (try_rewrite_insn(pc, insn)) {
+        return; // Re-execute newly patched instruction (or concurrent patch)
+    }
+
     if (emulate_lse(uc, insn) || emulate_dotprod(uc, insn) || emulate_rdm(uc, insn) || emulate_fcma(uc, insn)) {
         uc->uc_mcontext.pc += 4;
         return;
@@ -766,7 +1221,7 @@ static void sigill_handler(int sig, siginfo_t *info, void *ucontext) {
 }
 
 int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact) {
-    if (signum == SIGILL) {
+    if (signum == SIGILL && lse_handler_installed) {
         if (oldact) {
             *oldact = old_sigill_act;
         }
@@ -788,6 +1243,18 @@ int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact)
 }
 
 __attribute__((constructor(101))) static void init_lse_compat(void) {
+    long ps = sysconf(_SC_PAGESIZE);
+    if (ps > 0) {
+        lse_page_size = (uintptr_t)ps;
+    }
+
+    detected_hwcap = getauxval(AT_HWCAP);
+    if ((detected_hwcap & LSE_COMPAT_REQUIRED_HWCAPS) == LSE_COMPAT_REQUIRED_HWCAPS) {
+        lse_handler_installed = false;
+        log_raw("[lse_compat] INFO: hardware supports required features; skipping handler\n");
+        return;
+    }
+
     log_raw("[lse_compat] INIT: installing kernel SIGILL handler\n");
     lse_handler_installed = true;
 
