@@ -42,7 +42,9 @@ function debcmp(x, y,    i, ea, eb, ua, ub, ra, rb, r) {
     return verrevcmp(ra, rb)
 }
 BEGIN {
-    for (i = 1; i < 256; i++) ORD = ORD sprintf("%c", i)
-    print debcmp(a, b)
-    exit
+    ORD = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    if (!VERCMP_LIB) {
+        print debcmp(a, b)
+        exit
+    }
 }
