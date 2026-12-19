@@ -18,6 +18,80 @@ fi
 esc="$(printf '%s' "$PREFIX" | sed 's/[\\&@]/\\&/g')"
 count=0
 
+# Fast path: single Python walk rewrites both prefix references and /usr/bin/env
+# shebangs in one pass without spawning grep/sed/cmp/stat/chmod/mv per file.
+if command -v python3 >/dev/null 2>&1; then
+    python3 - "$PREFIX" "${targets[@]}" <<'PYEOF'
+import os, re, sys, tempfile
+
+prefix = sys.argv[1].encode("utf-8")
+targets = sys.argv[2:]
+prefix_re = re.compile(rb"/data/(?:data|user/[0-9]+)/[^/]+/files/usr")
+env_re = re.compile(rb"^#! */usr/bin/env[ \t]+([^ \t\r\n]+)")
+
+def is_binary(buf):
+    return b"\x00" in buf[:8192] or buf[:4] == b"\x7fELF"
+
+def iter_files(paths):
+    seen = set()
+    for p in paths:
+        if os.path.islink(p):
+            continue
+        if os.path.isfile(p):
+            rp = os.path.realpath(p)
+            if rp not in seen:
+                seen.add(rp)
+                yield p
+        elif os.path.isdir(p):
+            for dp, dns, fns in os.walk(p, followlinks=False):
+                for fn in fns:
+                    fp = os.path.join(dp, fn)
+                    if os.path.islink(fp):
+                        continue
+                    yield fp
+
+count = 0
+for fp in iter_files(targets):
+    try:
+        st = os.stat(fp)
+        if st.st_size == 0:
+            continue
+        with open(fp, "rb") as f:
+            head = f.read(8192)
+            if is_binary(head):
+                continue
+            rest = f.read()
+        data = head + rest
+        new_data = prefix_re.sub(lambda _m: prefix, data)
+        if new_data.startswith(b"#!"):
+            nl = new_data.find(b"\n")
+            first = new_data[:nl] if nl >= 0 else new_data
+            tail = new_data[nl:] if nl >= 0 else b""
+            new_first = env_re.sub(lambda m: b"#!" + prefix + b"/bin/" + m.group(1), first, count=1)
+            if new_first != first:
+                new_data = new_first + tail
+        if new_data != data:
+            fd, tmp = tempfile.mkstemp(prefix=".agyfix.", dir=os.path.dirname(fp) or ".")
+            try:
+                with os.fdopen(fd, "wb") as out:
+                    out.write(new_data)
+                os.chmod(tmp, st.st_mode & 0o7777)
+                os.replace(tmp, fp)
+                count += 1
+            except Exception:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+    except OSError:
+        continue
+
+print(f"agy-fix-paths: rewrote {count} file(s) -> {prefix.decode('utf-8')}")
+PYEOF
+    exit 0
+fi
+
+# Fallback shell implementation when python3 is unavailable
 # 1. Fix app-private prefixes
 while IFS= read -r -d '' f; do
     [ -n "$f" ] || continue

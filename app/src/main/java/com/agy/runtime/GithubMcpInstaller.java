@@ -81,6 +81,33 @@ public final class GithubMcpInstaller {
     private static final byte[] RESOLV_TARGET = "/etc/resolv.conf".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
     private static final byte[] RESOLV_REPLACEMENT = "etc//resolv.conf".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
 
+    private static File resolvStampFile(File binary) {
+        return new File(binary.getParentFile(), "." + binary.getName() + ".resolv.stamp");
+    }
+
+    private static String binarySignature(File binary) {
+        return binary.length() + ":" + binary.lastModified();
+    }
+
+    private static boolean hasValidResolvStamp(File binary, String sig) {
+        File stamp = resolvStampFile(binary);
+        if (!stamp.isFile()) {
+            return false;
+        }
+        try (FileInputStream in = new FileInputStream(stamp)) {
+            return sig.equals(IoUtil.readAll(in, "UTF-8").trim());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static void writeResolvStamp(File binary, String sig) {
+        try {
+            com.agy.util.AtomicFileWriter.writeText(resolvStampFile(binary), sig + "\n");
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static boolean installSync(File prefix) {
         if (prefix == null) {
             return false;
@@ -163,6 +190,10 @@ public final class GithubMcpInstaller {
         if (binary == null || !binary.isFile() || binary.length() < RESOLV_TARGET.length) {
             return false;
         }
+        String sig = binarySignature(binary);
+        if (hasValidResolvStamp(binary, sig)) {
+            return false;
+        }
         try {
             byte[] data;
             try (FileInputStream in = new FileInputStream(binary)) {
@@ -184,6 +215,7 @@ public final class GithubMcpInstaller {
                 }
             }
             if (count == 0) {
+                writeResolvStamp(binary, sig);
                 return false;
             }
             File tmp = new File(binary.getParentFile(), "." + binary.getName() + ".resolv.tmp");
@@ -201,6 +233,7 @@ public final class GithubMcpInstaller {
                 }
             }
             setExecutable(binary);
+            writeResolvStamp(binary, binarySignature(binary));
             Log.i(TAG, "patched " + count + " /etc/resolv.conf reference(s) -> etc//resolv.conf in " + binary);
             return true;
         } catch (Exception e) {
