@@ -47,6 +47,7 @@ import com.agy.ui.webview.AgyWebChromeClient;
 import com.agy.ui.webview.DesktopModePrefs;
 import com.agy.ui.webview.WebViewHost;
 import com.agy.util.SensitiveDataRedactor;
+import com.agy.util.StartupPerf;
 import com.agy.util.ViewParams;
 
 /**
@@ -153,9 +154,15 @@ public class MainActivity extends Activity
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        StartupPerf.reset("MainActivity.onCreate");
         activeActivity = this;
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+
+        // Kick off CoreServerService immediately so core boot overlaps with
+        // WebView creation, splash loading, and controller setup on the UI thread.
+        String earlyServiceError = startCoreServiceSafe();
+        StartupPerf.mark("MainActivity.serviceStarted");
 
         themeManager = new ThemeManager(this);
         themeManager.applyToActivity(this);
@@ -234,15 +241,26 @@ public class MainActivity extends Activity
         splashDeadline = System.currentTimeMillis() + SPLASH_TIMEOUT_MS;
         requestStoragePermissions();
 
-        startCoreService();
+        if (earlyServiceError != null) {
+            showFatalError(earlyServiceError);
+        }
+        StartupPerf.mark("MainActivity.onCreateDone");
+    }
+
+    private String startCoreServiceSafe() {
+        try {
+            CoreServiceLauncher.start(this);
+            return null;
+        } catch (Exception e) {
+            return "cannot start core service: "
+                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+        }
     }
 
     private void startCoreService() {
-        try {
-            CoreServiceLauncher.start(this);
-        } catch (Exception e) {
-            showFatalError("cannot start core service: "
-                    + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        String err = startCoreServiceSafe();
+        if (err != null) {
+            showFatalError(err);
         }
     }
 
@@ -277,6 +295,7 @@ public class MainActivity extends Activity
      */
     @Override
     public void onPageFinished(String url) {
+        StartupPerf.mark("MainActivity.onPageFinished");
         Log.i(TAG, "onPageFinished " + SensitiveDataRedactor.safeUrl(url));
     }
 
@@ -291,6 +310,7 @@ public class MainActivity extends Activity
 
     /** Called on the main thread when startup_ready.js signals AndroidBridge.onUiReady(). */
     public void onWebUiReady() {
+        StartupPerf.mark("MainActivity.webUiReady");
         uiReady = true;
         flushPendingSharedPayloads();
         if (VoiceForegroundService.isActive()) {

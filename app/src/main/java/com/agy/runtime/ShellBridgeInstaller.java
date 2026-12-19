@@ -35,7 +35,7 @@ public final class ShellBridgeInstaller {
     /** Records which prefix the bulk bridges were generated for. Bump when the
      *  bridge script format changes so a warm launch regenerates them once. */
     private static final String BRIDGE_MARKER = ".agy-bridges";
-    private static final int BRIDGE_FORMAT = 5;
+    private static final int BRIDGE_FORMAT = 6;
 
     private ShellBridgeInstaller() {
     }
@@ -155,12 +155,24 @@ public final class ShellBridgeInstaller {
             Log.w(TAG, "cannot create " + bin + "; skipping shell bridges");
             return;
         }
-        // Always ensure fallback shells and shims exist FIRST
+        File prefix = EnvInstaller.prefix(rm.appContext());
+        File prefixBash = new File(prefix, "bin/bash");
+        File marker = new File(bin, BRIDGE_MARKER);
+        long updateTime = appLastUpdateTime(rm.appContext());
+        File[] prefixTools = null;
+        int toolCount = -1;
+        if (!force && prefixBash.isFile() && criticalBridgesPresent(bin)) {
+            prefixTools = new File(prefix, "bin").listFiles();
+            toolCount = countFiles(prefixTools);
+            if (markerMatches(marker, prefix, toolCount, updateTime)) {
+                return;
+            }
+        }
+
+        // Ensure fallback shells and shims exist when regenerating or prefix is missing.
         installFallbackBridges(bin, rm.appContext());
         installOpenUrlShims(bin, rm.appContext());
 
-        File prefix = EnvInstaller.prefix(rm.appContext());
-        File prefixBash = new File(prefix, "bin/bash");
         if (!prefixBash.isFile()) {
             Log.w(TAG, "prefix bash missing (" + prefixBash + "); keeping fallback shell bridges");
             return;
@@ -171,10 +183,11 @@ public final class ShellBridgeInstaller {
         writeBridge(new File(bin, "sh"), prefix, "bash", appId);
         writeNodeBridge(new File(bin, "node"), prefix, filesDir, appId);
         writeMcpAndPythonBridges(bin, prefix, filesDir, appId);
-        File[] prefixTools = new File(prefix, "bin").listFiles();
-        int toolCount = countFiles(prefixTools);
-        File marker = new File(bin, BRIDGE_MARKER);
-        if (!force && markerMatches(marker, prefix, toolCount)) {
+        if (prefixTools == null) {
+            prefixTools = new File(prefix, "bin").listFiles();
+            toolCount = countFiles(prefixTools);
+        }
+        if (!force && markerMatches(marker, prefix, toolCount, updateTime)) {
             return;
         }
         if (prefixTools != null) {
@@ -194,7 +207,27 @@ public final class ShellBridgeInstaller {
                 }
             }
         }
-        writeMarker(marker, prefix, toolCount);
+        writeMarker(marker, prefix, toolCount, updateTime);
+    }
+
+    private static boolean criticalBridgesPresent(File bin) {
+        return new File(bin, "bash").isFile()
+                && new File(bin, "sh").isFile()
+                && new File(bin, "node").isFile()
+                && new File(bin, "agy-mcp-android").isFile()
+                && new File(bin, "agy-mcp-browser").isFile()
+                && new File(bin, "python3").isFile()
+                && new File(bin, "python").isFile()
+                && new File(bin, "xdg-open").isFile();
+    }
+
+    private static long appLastUpdateTime(android.content.Context context) {
+        try {
+            return context.getPackageManager()
+                    .getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
+        } catch (Exception e) {
+            return 0L;
+        }
     }
 
     private static int countFiles(File[] files) {
@@ -209,7 +242,7 @@ public final class ShellBridgeInstaller {
         return n;
     }
 
-    private static boolean markerMatches(File marker, File prefix, int toolCount) {
+    private static boolean markerMatches(File marker, File prefix, int toolCount, long updateTime) {
         if (!marker.isFile()) {
             return false;
         }
@@ -217,23 +250,23 @@ public final class ShellBridgeInstaller {
             byte[] buf = new byte[256];
             int n = in.read(buf);
             String content = n > 0 ? new String(buf, 0, n, Charset.forName("UTF-8")) : "";
-            return content.equals(markerContent(prefix, toolCount));
+            return content.equals(markerContent(prefix, toolCount, updateTime));
         } catch (IOException e) {
             return false;
         }
     }
 
-    private static void writeMarker(File marker, File prefix, int toolCount) {
+    private static void writeMarker(File marker, File prefix, int toolCount, long updateTime) {
         try (OutputStream out = new FileOutputStream(marker)) {
-            out.write(markerContent(prefix, toolCount).getBytes(Charset.forName("UTF-8")));
+            out.write(markerContent(prefix, toolCount, updateTime).getBytes(Charset.forName("UTF-8")));
         } catch (IOException e) {
             Log.w(TAG, "cannot write bridge marker " + marker + ": " + e.getMessage());
         }
     }
 
-    /** Version + prefix + tool count: any of these changing forces a rebuild. */
-    private static String markerContent(File prefix, int toolCount) {
-        return BRIDGE_FORMAT + "\n" + prefix.getAbsolutePath() + "\n" + toolCount + "\n";
+    /** Version + prefix + tool count + APK update time: any change forces a rebuild. */
+    private static String markerContent(File prefix, int toolCount, long updateTime) {
+        return BRIDGE_FORMAT + "\n" + prefix.getAbsolutePath() + "\n" + toolCount + "\n" + updateTime + "\n";
     }
 
     private static boolean isOpenUrlShim(String name) {
