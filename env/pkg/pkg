@@ -42,23 +42,23 @@ cmd_update() {
         || die "update failed: no repository index fetched (repos: ${PKG_REPOS[*]})"
     printf 'Reading package lists... Done\n'
     printf 'Building dependency tree... Done\n'
-    index_rebuild_all
+    [ -n "$idx" ] && index_rebuild "$idx" || index_rebuild_all
     printf 'All packages are up to date.\n'
 }
 
 # ---------------------------------------------------------------- install
 install_one() {
-    local name="$1" idx="${2:-1}" entry base line ver arch fn sha sz url cache
-    entry="$(index_lookup "$name")"
+    local name="$1" idx="${2:-1}" entry base line ver arch fn sha sz url base_url cache
+    _index_lookup_into entry "$name"
     [ -n "$entry" ] || die "unknown package: $name"
     base="${entry%%	*}"; line="${entry#*	}"
-    ver="$(printf '%s' "$line" | cut -f2)"
-    arch="$(printf '%s' "$line" | cut -f3)"
-    fn="$(printf '%s' "$line" | cut -f9)"
-    sz="$(printf '%s' "$line" | cut -f10)"
-    sha="$(printf '%s' "$line" | cut -f11)"
+    local _f=()
+    IFS=$'\x1f' read -r -a _f <<< "${line//$'\t'/$'\x1f'}"
+    ver="${_f[1]:-}"; arch="${_f[2]:-}"
+    fn="${_f[8]:-}"; sz="${_f[9]:-}"; sha="${_f[10]:-}"
     [ -n "$fn" ] || die "$name: no Filename in index"
-    url="$(cat "$PKG_INDEX/$base.url")/$fn"
+    IFS= read -r base_url < "$PKG_INDEX/$base.url"
+    url="$base_url/$fn"
     cache="$PKG_CACHE/$(basename "$fn")"
     fetch "$url" "$sha" "$cache" "$sz" "$idx"
     local cver; cver="$(deb_field "$cache" Version)"
@@ -66,21 +66,23 @@ install_one() {
     printf 'Selecting previously unselected package %s.\n' "$name"
     printf 'Preparing to unpack .../%s ...\n' "$(basename "$fn")"
     printf 'Unpacking %s (%s) ...\n' "$name" "$ver"
-    deb_extract_data "$cache" "$PREFIX" "${PKG_DEB_STRIP:-6}" || die "$name: extract failed"
-    local pkg_files
-    pkg_files="$(deb_files "$cache")"
+    local files_tmp="$PKG_ROOT/tmp/files.$$.list"
+    if ! deb_extract_and_list "$cache" "$PREFIX" "${PKG_DEB_STRIP:-6}" "$files_tmp"; then
+        rm -f "$files_tmp"
+        die "$name: extract failed"
+    fi
     # Rewrite every Termux prefix only in the freshly extracted files (bin/helpers,
     # dpkg .list, python/npm console scripts) before recording the package.
-    if [ -n "$pkg_files" ]; then
-        printf '%s\n' "$pkg_files" | sed "s|^|$PREFIX/|" | rewrite_prefix
-        printf '%s\n' "$pkg_files" | db_put "$name" "$ver" "$arch"
+    if [ -s "$files_tmp" ]; then
+        sed "s|^|$PREFIX/|" "$files_tmp" | rewrite_prefix
+        db_put "$name" "$ver" "$arch" < "$files_tmp"
     else
         rewrite_prefix "$PREFIX"
-        printf '' | db_put "$name" "$ver" "$arch"
+        db_put "$name" "$ver" "$arch" </dev/null
     fi
     # Auto-generate runtime bridge only for newly installed binaries in this package
     local runtime_bin="$PREFIX/../runtime/bin"
-    if [ -d "$runtime_bin" ] && [ -n "$pkg_files" ]; then
+    if [ -d "$runtime_bin" ] && [ -s "$files_tmp" ]; then
         local p bname bin_file
         while IFS= read -r p; do
             case "$p" in
@@ -111,8 +113,9 @@ EOF
                     fi
                     ;;
             esac
-        done <<< "$pkg_files"
+        done < "$files_tmp"
     fi
+    rm -f "$files_tmp"
     printf 'Setting up %s (%s) ...\n' "$name" "$ver"
 }
 
@@ -120,7 +123,7 @@ cmd_install() {
     ensure_dirs; load_conf
     db_sync_dpkg
     [ -d "$PKG_DB" ] || mkdir -p "$PKG_DB"
-    index_rebuild_all
+    index_ensure_tsvs
 
     local pkgs=()
     for arg in "$@"; do
@@ -142,10 +145,10 @@ cmd_install() {
         if db_exists "$name"; then
             local cur_ver entry line repo_ver c
             cur_ver="$(db_get "$name" version)"
-            entry="$(index_lookup "$name")"
+            _index_lookup_into entry "$name"
             if [ -n "$entry" ]; then
                 line="${entry#*	}"
-                repo_ver="$(printf '%s' "$line" | cut -f2)"
+                IFS=$'\t' read -r _ repo_ver _ <<< "$line"
                 if [ -n "$repo_ver" ] && [ -n "$cur_ver" ]; then
                     c="$(deb_vercmp "$repo_ver" "$cur_ver")"
                     if [ "$c" = "1" ]; then
@@ -156,7 +159,9 @@ cmd_install() {
             fi
             already_installed+=("$name")
         else
-            [ -n "$(index_lookup "$name")" ] || [ -n "$(index_provider "$name")" ] \
+            local _e
+            _index_lookup_into _e "$name"
+            [ -n "$_e" ] || [ -n "$(index_provider "$name")" ] \
                 || die "E: Unable to locate package $name"
             to_install+=("$name")
         fi
@@ -195,10 +200,12 @@ cmd_install() {
         if ! db_exists "$n"; then
             new_pkgs+=("$n")
             local entry line sz
-            entry="$(index_lookup "$n")"
+            _index_lookup_into entry "$n"
             if [ -n "$entry" ]; then
+                local _f=()
                 line="${entry#*	}"
-                sz="$(printf '%s' "$line" | cut -f10)"
+                IFS=$'\x1f' read -r -a _f <<< "${line//$'\t'/$'\x1f'}"
+                sz="${_f[9]:-}"
                 [ -n "$sz" ] && total_bytes=$((total_bytes + sz))
             fi
         fi
@@ -231,25 +238,37 @@ EOF
 cmd_upgrade() {
     ensure_dirs; load_conf
     db_sync_dpkg
-    index_rebuild_all
-    [ -n "$(index_tsvs)" ] || die "no index (run: pkg update)"
+    index_ensure_tsvs
+    local tsvs=() metas=() f name to_upgrade=()
+    for f in "$PKG_INDEX"/repo.*.tsv; do [ -e "$f" ] && tsvs+=("$f"); done
+    [ "${#tsvs[@]}" -gt 0 ] || die "no index (run: pkg update)"
     printf 'Reading package lists... Done\n'
     printf 'Building dependency tree... Done\n'
-    local name cur_ver entry line repo_ver c to_upgrade=() f
-    for f in "$PKG_DB"/*.meta; do
-        [ -e "$f" ] || continue
-        name="$(basename "$f" .meta)"
-        cur_ver="$(db_get "$name" version)"
-        entry="$(index_lookup "$name")"
-        [ -n "$entry" ] || continue
-        line="${entry#*	}"
-        repo_ver="$(printf '%s' "$line" | cut -f2)"
-        [ -n "$repo_ver" ] || continue
-        c="$(deb_vercmp "$repo_ver" "$cur_ver")"
-        if [ "$c" = "1" ]; then
-            to_upgrade+=("$name")
-        fi
-    done
+    for f in "$PKG_DB"/*.meta; do [ -e "$f" ] && metas+=("$f"); done
+    if [ "${#metas[@]}" -gt 0 ]; then
+        while IFS= read -r name; do
+            [ -n "$name" ] && to_upgrade+=("$name")
+        done < <(LC_ALL=C awk -F'\t' -v VERCMP_LIB=1 \
+            -f "$PKG_LIB/vercmp.awk" \
+            -e '
+                FILENAME ~ /\.meta$/ {
+                    if (FNR == 1) {
+                        mp = FILENAME
+                        sub(/.*\//, "", mp)
+                        sub(/\.meta$/, "", mp)
+                        inst[mp] = ""
+                    }
+                    if ($0 ~ /^version=/) inst[mp] = substr($0, 9)
+                    next
+                }
+                $1 in inst {
+                    if (!($1 in best) || debcmp($2, best[$1]) == 1) best[$1] = $2
+                }
+                END {
+                    for (p in inst) if (p in best && debcmp(best[p], inst[p]) == 1) print p
+                }
+            ' "${metas[@]}" "${tsvs[@]}" | LC_ALL=C sort)
+    fi
     if [ "${#to_upgrade[@]}" -eq 0 ]; then
         printf '0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n'
         return 0
@@ -303,10 +322,11 @@ cmd_remove() {
 
 # ---------------------------------------------------------------- queries
 cmd_list() {
-    local pat="${1:-}" f
-    for f in $(index_files); do
-        index_parse "$f" | awk -F'\t' -v p="$pat" 'p == "" || $1 ~ p { printf "%-24s %s\n", $1, $2 }'
-    done | sort -u
+    ensure_dirs; index_ensure_tsvs
+    local pat="${1:-}" f tsvs=()
+    for f in "$PKG_INDEX"/repo.*.tsv; do [ -e "$f" ] && tsvs+=("$f"); done
+    [ "${#tsvs[@]}" -gt 0 ] || return 0
+    LC_ALL=C awk -F'\t' -v p="$pat" 'p == "" || $1 ~ p { printf "%-24s %s\n", $1, $2 }' "${tsvs[@]}" | LC_ALL=C sort -u
 }
 
 cmd_installed() {
@@ -317,10 +337,10 @@ cmd_installed() {
 }
 
 cmd_info() {
-    ensure_dirs; load_conf; index_rebuild_all
+    ensure_dirs; load_conf; index_ensure_tsvs
     [ "$#" -ge 1 ] || die "info: need a package name"
     local entry line
-    entry="$(index_lookup "$1")"; line="${entry#*	}"
+    _index_lookup_into entry "$1"; line="${entry#*	}"
     [ -n "$line" ] || die "info: unknown package: $1"
     printf '%s\n' "$line" | awk -F'\t' '{
         printf "name:        %s\nversion:     %s\narch:        %s\nessential:   %s\ndepends:     %s\npre-depends: %s\nprovides:    %s\nconflicts:   %s\nfilename:    %s\nsize:        %s\nsha256:      %s\n",
@@ -329,10 +349,11 @@ cmd_info() {
 
 cmd_search() {
     [ "$#" -ge 1 ] || die "search: need a pattern"
-    local pat="$1" f
-    for f in $(index_files); do
-        index_parse "$f" | awk -F'\t' -v p="$pat" '$1 ~ p { printf "%-24s %s\n", $1, $2 }'
-    done | sort -u
+    ensure_dirs; index_ensure_tsvs
+    local pat="$1" f tsvs=()
+    for f in "$PKG_INDEX"/repo.*.tsv; do [ -e "$f" ] && tsvs+=("$f"); done
+    [ "${#tsvs[@]}" -gt 0 ] || return 0
+    LC_ALL=C awk -F'\t' -v p="$pat" '$1 ~ p { printf "%-24s %s\n", $1, $2 }' "${tsvs[@]}" | LC_ALL=C sort -u
 }
 
 cmd_why() {

@@ -88,6 +88,8 @@ function installMobileBridge() {
   installVoiceWebSocketHook();
   installMicTrackObserver();
   installClipboardImageInterceptor();
+  installScrollToTop();
+  installImageLightboxZoom();
   installFocusTracking();
   mountQuickControls();
   // Drain any payload stashed by native before mobile_bridge.js executed.

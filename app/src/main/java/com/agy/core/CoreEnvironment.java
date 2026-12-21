@@ -64,6 +64,14 @@ public final class CoreEnvironment {
         String godebug = env.get("GODEBUG");
         env.put("GODEBUG", godebug == null || godebug.isEmpty()
                 ? "netdns=go" : godebug + ",netdns=go");
+        // Cap default GOMAXPROCS on 6-8+ core big.LITTLE SoCs so the Go scheduler
+        // avoids thrashing across slow efficiency cores unless explicitly overridden.
+        if (!env.containsKey("GOMAXPROCS")) {
+            int cpus = Runtime.getRuntime().availableProcessors();
+            if (cpus > 4) {
+                env.put("GOMAXPROCS", "4");
+            }
+        }
         // Emits "ANTIGRAVITY_OPEN_URL: <url>" directly to stdout from language_server
         // so OpenUrlWatcher captures the auth URL and opens the external browser reliably.
         env.put("ANTIGRAVITY_VSCODE_HOST", "1");

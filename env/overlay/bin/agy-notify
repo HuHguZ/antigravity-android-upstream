@@ -4,6 +4,7 @@ set -e
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 PREFIX="${PREFIX:-$(cd -- "$SCRIPT_DIR/.." 2>/dev/null && pwd)}"
+HOME_DIR="${HOME:-$(dirname "$PREFIX")}"
 RISH_BIN="$PREFIX/bin/rish"
 SHARE_DIR="$PREFIX/share/agy-notify-dex"
 DEX_SRC="$SHARE_DIR/agy_notify.jar"
@@ -69,8 +70,20 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+_HAVE_ADB=""
+detect_adb() {
+    if [ -z "$_HAVE_ADB" ]; then
+        if command -v adb >/dev/null 2>&1 && adb devices 2>/dev/null | grep -q "device$"; then
+            _HAVE_ADB="1"
+        else
+            _HAVE_ADB="0"
+        fi
+    fi
+    [ "$_HAVE_ADB" = "1" ]
+}
+
 run_shell() {
-    if adb devices 2>/dev/null | grep -q "device$"; then
+    if detect_adb; then
         adb shell "$1" 2>/dev/null
     elif [ -x "$RISH_BIN" ]; then
         "$RISH_BIN" -c "$1" 2>/dev/null
@@ -79,20 +92,70 @@ run_shell() {
     fi
 }
 
+json_escape() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\r/\\r/g' -e 's/\t/\\t/g' | awk 'NR>1{printf "\\n"}{printf "%s",$0}'
+}
+
+gateway_notify() {
+    local action="$1" title="$2" body="$3" tag="$4"
+    local port_file="$HOME_DIR/logs/gateway.port"
+    local token_file="$HOME_DIR/logs/gateway.token"
+    local gw_port="${AGY_GATEWAY_PORT:-}"
+    local gw_token="${AGY_GATEWAY_TOKEN:-}"
+    if [ -z "$gw_port" ] && [ -f "$port_file" ]; then
+        gw_port="$(tr -d '\r\n ' < "$port_file" 2>/dev/null || true)"
+    fi
+    if [ -z "$gw_token" ] && [ -f "$token_file" ]; then
+        gw_token="$(tr -d '\r\n ' < "$token_file" 2>/dev/null || true)"
+    fi
+    [ -n "$gw_port" ] && [ -n "$gw_token" ] || return 1
+    command -v curl >/dev/null 2>&1 || return 1
+
+    local payload
+    if [ "$action" = "cancel" ]; then
+        payload="{\"command\":\"notify\",\"payload\":{\"action\":\"cancel\",\"tag\":\"$(json_escape "$tag")\",\"id\":2001}}"
+    else
+        payload="{\"command\":\"notify\",\"payload\":{\"action\":\"post\",\"tag\":\"$(json_escape "$tag")\",\"id\":2001,\"channel\":\"agy_alerts\",\"title\":\"$(json_escape "$title")\",\"message\":\"$(json_escape "$body")\"}}"
+    fi
+    local resp
+    resp="$(curl -sS -m 2 -X POST "http://127.0.0.1:${gw_port}/gateway" \
+        -H "Content-Type: application/json" \
+        -H "X-AGY-Token: ${gw_token}" \
+        -d "$payload" 2>/dev/null)" || return 1
+    case "$resp" in
+        *'"ok":true'*|*'"ok": true'*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 sync_asset() {
     local src="$1"
     local dst="$2"
     [ -f "$src" ] || return 0
+    local stamp_dir="${TMPDIR:-$PREFIX/tmp}"
+    local stamp_file="$stamp_dir/.agy-notify-sync.$(basename "$dst")"
+    local src_sig
+    src_sig="$(stat -c '%s:%Y' "$src" 2>/dev/null || wc -c < "$src" 2>/dev/null | tr -d ' ')"
+    if [ -f "$stamp_file" ] && [ "$(cat "$stamp_file" 2>/dev/null || true)" = "$src_sig" ]; then
+        return 0
+    fi
     local src_size dst_size
     src_size=$(wc -c < "$src" 2>/dev/null | tr -d ' ')
     dst_size=$(run_shell "wc -c < $dst 2>/dev/null || echo 0" | tr -d '\r ')
     if [ "$src_size" != "$dst_size" ]; then
-        if adb devices 2>/dev/null | grep -q "device$"; then
-            adb push "$src" "$dst" >/dev/null 2>&1 || true
+        if detect_adb; then
+            adb push "$src" "$dst" >/dev/null 2>&1 || return 0
         else
-            run_shell "cp -f $(printf %q "$src") $dst && chmod 644 $dst" || true
+            run_shell "cp -f $(printf %q "$src") $dst && chmod 644 $dst" || return 0
         fi
     fi
+    mkdir -p "$stamp_dir" 2>/dev/null || true
+    printf '%s' "$src_sig" > "$stamp_file" 2>/dev/null || true
+}
+
+clear_asset_stamps() {
+    local stamp_dir="${TMPDIR:-$PREFIX/tmp}"
+    rm -f "$stamp_dir/.agy-notify-sync."* 2>/dev/null || true
 }
 
 if [ "$CMD" = "post" ]; then
@@ -104,6 +167,12 @@ if [ "$CMD" = "post" ]; then
     BODY_TEXT="$MESSAGE"
     if [ -n "$SUBTITLE" ]; then
         BODY_TEXT="[$SUBTITLE] $MESSAGE"
+    fi
+
+    # Fast path: post directly via in-process SystemGatewayServer (~1-5ms)
+    # instead of spawning multiple rish/app_process JVM cold boots.
+    if gateway_notify "post" "$TITLE" "$BODY_TEXT" "$TAG"; then
+        exit 0
     fi
 
     if [ -z "${AGY_PACKAGE:-}" ]; then
@@ -124,12 +193,17 @@ if [ "$CMD" = "post" ]; then
         if run_shell "CLASSPATH=$DEX_TMP /system/bin/app_process /system/bin AgyClickableNotify $(printf %q "$TITLE") $(printf %q "$BODY_TEXT") $(printf %q "$TAG") $(printf %q "$AGY_PACKAGE")"; then
             exit 0
         fi
+        # Clear cached stamps in case /data/local/tmp was wiped externally.
+        clear_asset_stamps
     fi
 
     run_shell "cmd notification post -S bigtext -t $(printf %q "$TITLE") $(printf %q "$TAG") $(printf %q "$BODY_TEXT")" && exit 0 || true
     echo "[agy-notify] notification queued: $TITLE - $MESSAGE"
 
 elif [ "$CMD" = "cancel" ]; then
+    if gateway_notify "cancel" "" "" "$TAG"; then
+        exit 0
+    fi
     run_shell "cmd notification cancel $(printf %q "$TAG")" || true
 
 elif [ "$CMD" = "list" ]; then

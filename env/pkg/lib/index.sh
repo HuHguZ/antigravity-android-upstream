@@ -2,52 +2,103 @@
 # index.sh -- Packages index helpers.
 # Requires PKG_LIB, PKG_INDEX, deb_gt (version.sh).
 
+declare -gA _PKG_IDX_CACHE=()
+
 # index_parse FILE -> TSV (see index.awk for columns)
-index_parse() { awk -f "$PKG_LIB/index.awk" "$1"; }
+index_parse() { LC_ALL=C awk -f "$PKG_LIB/index.awk" "$1"; }
 
 # index_rebuild FILE.Packages -> writes FILE.tsv
 index_rebuild() {
     [ -f "$1" ] || return 1
-    awk -f "$PKG_LIB/index.awk" "$1" > "${1%.Packages}.tsv"
+    _PKG_IDX_CACHE=()
+    LC_ALL=C awk -f "$PKG_LIB/index.awk" "$1" > "${1%.Packages}.tsv"
 }
 
 index_rebuild_all() {
     local f
+    _PKG_IDX_CACHE=()
     for f in "$PKG_INDEX"/repo.*.Packages; do
         [ -e "$f" ] || continue
-        index_rebuild "$f"
+        LC_ALL=C awk -f "$PKG_LIB/index.awk" "$f" > "${f%.Packages}.tsv"
     done
 }
 
-index_tsvs() { ls "$PKG_INDEX"/repo.*.tsv 2>/dev/null; }
+# index_ensure_tsvs -- rebuild only missing or stale repo.*.tsv files
+index_ensure_tsvs() {
+    local f tsv
+    for f in "$PKG_INDEX"/repo.*.Packages; do
+        [ -e "$f" ] || continue
+        tsv="${f%.Packages}.tsv"
+        if [ ! -f "$tsv" ] || [ "$f" -nt "$tsv" ]; then
+            index_rebuild "$f"
+        fi
+    done
+}
+
+index_tsvs() {
+    local f
+    for f in "$PKG_INDEX"/repo.*.tsv; do
+        [ -e "$f" ] && printf '%s\n' "$f"
+    done
+}
+
+# _index_lookup_into VARNAME NAME -- sets VARNAME to "repo.N<TAB>line" (cached)
+_index_lookup_into() {
+    local _outvar="$1" name="$2" key="$PKG_INDEX:$2" res="" f tsvs=()
+    if [[ -v _PKG_IDX_CACHE["$key"] ]]; then
+        printf -v "$_outvar" '%s' "${_PKG_IDX_CACHE["$key"]}"
+        return 0
+    fi
+    for f in "$PKG_INDEX"/repo.*.tsv; do
+        [ -e "$f" ] && tsvs+=("$f")
+    done
+    if [ "${#tsvs[@]}" -gt 0 ]; then
+        res="$(LC_ALL=C awk -F'\t' -v VERCMP_LIB=1 -v n="$name" \
+            -f "$PKG_LIB/vercmp.awk" \
+            -e '
+                $1 == n {
+                    if (bestver == "" || debcmp($2, bestver) == 1) {
+                        bestver = $2
+                        f = FILENAME
+                        sub(/.*\//, "", f)
+                        sub(/\.tsv$/, "", f)
+                        best = f "\t" $0
+                    }
+                }
+                END { if (best != "") print best }
+            ' "${tsvs[@]}")"
+    fi
+    _PKG_IDX_CACHE["$key"]="$res"
+    printf -v "$_outvar" '%s' "$res"
+}
 
 # index_lookup NAME -> "repo.N<TAB>line" of the highest version (all repos)
 index_lookup() {
-    local name="$1" tsv base line v best="" bestver=""
-    for tsv in $(index_tsvs); do
-        base="$(basename "$tsv" .tsv)"
-        while IFS= read -r line; do
-            v="$(printf '%s' "$line" | cut -f2)"
-            if [ -z "$bestver" ] || deb_gt "$v" "$bestver"; then
-                bestver="$v"; best="$base	$line"
-            fi
-        done < <(awk -F'\t' -v n="$name" '$1 == n' "$tsv")
-    done
-    [ -n "$best" ] && printf '%s\n' "$best"
+    local _res
+    _index_lookup_into _res "$1"
+    [ -n "$_res" ] && printf '%s\n' "$_res"
 }
 
 # index_provider NAME -> "repo.N<TAB>line" of a package whose Provides has NAME
 index_provider() {
-    local name="$1" tsv base line
-    for tsv in $(index_tsvs); do
-        base="$(basename "$tsv" .tsv)"
-        while IFS= read -r line; do
-            printf '%s\t%s\n' "$base" "$line"; return 0
-        done < <(awk -F'\t' -v n="$name" '{
-            c = split($7, a, ",")
-            for (i = 1; i <= c; i++) { gsub(/ /, "", a[i]); if (a[i] == n) { print; exit } }
-        }' "$tsv")
+    local name="$1" f tsvs=()
+    for f in "$PKG_INDEX"/repo.*.tsv; do
+        [ -e "$f" ] && tsvs+=("$f")
     done
+    [ "${#tsvs[@]}" -gt 0 ] || return 0
+    LC_ALL=C awk -F'\t' -v n="$name" '{
+        c = split($7, a, ",")
+        for (i = 1; i <= c; i++) {
+            gsub(/ /, "", a[i])
+            if (a[i] == n) {
+                f = FILENAME
+                sub(/.*\//, "", f)
+                sub(/\.tsv$/, "", f)
+                print f "\t" $0
+                exit
+            }
+        }
+    }' "${tsvs[@]}"
 }
 
 # E1 compat

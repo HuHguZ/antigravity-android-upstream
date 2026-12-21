@@ -22,8 +22,10 @@ public final class WebViewFactory {
         view.setFocusable(true);
         view.setFocusableInTouchMode(true);
         view.requestFocus(View.FOCUS_DOWN);
-        // Hardware layer: hand compositing to the GPU (manifest enables HW accel).
-        view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // Do NOT force View.LAYER_TYPE_HARDWARE on a WebView: the manifest already
+        // enables hardware acceleration, and an explicit hardware layer copies the
+        // entire WebView through an extra offscreen GPU FBO on top of Chromium's
+        // own compositor tiles.
         view.addJavascriptInterface(bridge, "Android");
         // Android WebView needs an explicit focus grant for the soft keyboard to show.
         view.setOnTouchListener(new View.OnTouchListener() {

@@ -12,6 +12,7 @@ import com.agy.util.ErrorText;
 import com.agy.util.IoUtil;
 import com.agy.util.ProcessUtils;
 import com.agy.util.SensitiveDataRedactor;
+import com.agy.util.StartupPerf;
 
 import org.json.JSONObject;
 
@@ -40,6 +41,7 @@ public final class CoreProcessSupervisor {
     private final CoreEventWatcher coreEventWatcher;
     private final com.agy.log.LogRingBuffer logBuffer;
     private final Runnable terminalListener;
+    private volatile Runnable readyListener;
 
     private volatile Process process;
     private volatile boolean stopping = false;
@@ -63,6 +65,10 @@ public final class CoreProcessSupervisor {
         this.coreEventWatcher = coreEventWatcher != null ? coreEventWatcher : new CoreEventWatcher(this.appContext);
         this.logBuffer = logBuffer;
         this.terminalListener = terminalListener;
+    }
+
+    public void setReadyListener(Runnable readyListener) {
+        this.readyListener = readyListener;
     }
 
     public void start() {
@@ -207,7 +213,16 @@ public final class CoreProcessSupervisor {
                         SystemGatewayServer.getActivePort(), extractPid(proc), readyAt);
                 String readyStatus = "core ready on 127.0.0.1:" + port;
                 Log.i(TAG, readyStatus);
+                StartupPerf.mark("CoreProcessSupervisor.coreReady");
                 CoreLogWriter.writeLine(log, readyStatus);
+                Runnable onReady = readyListener;
+                if (onReady != null) {
+                    try {
+                        onReady.run();
+                    } catch (Exception e) {
+                        Log.w(TAG, "ready listener failed", e);
+                    }
+                }
                 return true;
             }
         }

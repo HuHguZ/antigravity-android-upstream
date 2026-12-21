@@ -29,6 +29,7 @@ public final class OnboardingSeeder {
     private static final String TAG = "OnboardingSeeder";
     private static final String ANDROID_MCP_SERVER_KEY = "android-device";
     private static final String CHROME_DEVTOOLS_MCP_SERVER_KEY = "chrome_devtools";
+    private static final String SEED_STAMP_FILE = ".onboarding-seeded.stamp";
 
     private OnboardingSeeder() {
     }
@@ -49,11 +50,21 @@ public final class OnboardingSeeder {
                 seedStateFile(appContext, "AGENTS.md", new File(configDir, "AGENTS.md"));
             }
 
-            // Non-destructively register the bundled android-device and chrome_devtools stdio MCP servers
-            seedMcpConfigs(appContext, appData, configDir);
+            // Skip recursive asset walks and 3x JSON re-parses on warm launches
+            // when the APK hasn't updated and the MCP configs already exist.
+            File stampFile = new File(appData, SEED_STAMP_FILE);
+            String expectedStamp = buildSeedStamp(appContext);
+            if (isSeedCurrent(stampFile, expectedStamp, appData, configDir)) {
+                Log.d(TAG, "onboarding MCP configs and skills already current; skipping warm scan");
+            } else {
+                // Non-destructively register the bundled android-device and chrome_devtools stdio MCP servers
+                seedMcpConfigs(appContext, appData, configDir);
 
-            // Non-destructively copy bundled Antigravity skills
-            seedSkills(appContext, appData, configDir);
+                // Non-destructively copy bundled Antigravity skills
+                seedSkills(appContext, appData, configDir);
+
+                writeSeedStamp(stampFile, expectedStamp);
+            }
 
             // The project store resolves its projects here; without the
             // pseudo-project file it logs project_store_get_file_missing.
@@ -69,6 +80,40 @@ public final class OnboardingSeeder {
             }
         } catch (Exception e) {
             Log.w(TAG, "onboarding seed failed (continuing): " + e.getMessage());
+        }
+    }
+
+    private static String buildSeedStamp(Context appContext) {
+        long lastUpdate = 0L;
+        try {
+            lastUpdate = appContext.getPackageManager()
+                    .getPackageInfo(appContext.getPackageName(), 0).lastUpdateTime;
+        } catch (Exception ignored) {
+        }
+        return lastUpdate + ":" + appContext.getFilesDir().getAbsolutePath();
+    }
+
+    private static boolean isSeedCurrent(File stampFile, String expected, File appData, File configDir) {
+        if (!stampFile.isFile()) {
+            return false;
+        }
+        if (configDir != null && !new File(configDir, "mcp_config.json").isFile()) {
+            return false;
+        }
+        if (!new File(appData, "mcp_config.json").isFile()) {
+            return false;
+        }
+        try (FileInputStream in = new FileInputStream(stampFile)) {
+            return expected.equals(IoUtil.readAll(in, "UTF-8").trim());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static void writeSeedStamp(File stampFile, String stamp) {
+        try {
+            AtomicFileWriter.writeText(stampFile, stamp + "\n");
+        } catch (Throwable ignored) {
         }
     }
 

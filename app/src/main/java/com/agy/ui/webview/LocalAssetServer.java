@@ -23,6 +23,33 @@ import java.util.Map;
 public final class LocalAssetServer {
 
     private static final String TAG = "WebViewHost";
+    private volatile File cachedFilesDir;
+    private volatile File cachedWebDir;
+    private volatile String cachedCanonicalWeb;
+
+    private void ensureWebDir(File filesDir) {
+        if (filesDir == null) {
+            return;
+        }
+        if (cachedFilesDir != null && cachedFilesDir.equals(filesDir) && cachedCanonicalWeb != null) {
+            return;
+        }
+        synchronized (this) {
+            if (cachedFilesDir != null && cachedFilesDir.equals(filesDir) && cachedCanonicalWeb != null) {
+                return;
+            }
+            File dir = new File(filesDir, "web");
+            try {
+                cachedCanonicalWeb = dir.getCanonicalPath();
+                cachedWebDir = dir;
+                cachedFilesDir = filesDir;
+            } catch (Exception e) {
+                cachedCanonicalWeb = null;
+                cachedWebDir = null;
+                cachedFilesDir = null;
+            }
+        }
+    }
 
     public WebResourceResponse intercept(Context context, Uri uri, String method, int enginePort) {
         if (uri == null || !"GET".equalsIgnoreCase(method)) {
@@ -41,10 +68,14 @@ public final class LocalAssetServer {
             return null;
         }
         String relPath = path.startsWith("/") ? path.substring(1) : path;
-        File webDir = new File(context.getFilesDir(), "web");
+        ensureWebDir(context.getFilesDir());
+        File webDir = cachedWebDir;
+        String canonicalWeb = cachedCanonicalWeb;
+        if (webDir == null || canonicalWeb == null) {
+            return null;
+        }
         File target = new File(webDir, relPath);
         try {
-            String canonicalWeb = webDir.getCanonicalPath();
             String canonicalTarget = target.getCanonicalPath();
             if (!canonicalTarget.startsWith(canonicalWeb + File.separator)
                     && !canonicalTarget.equals(canonicalWeb)) {

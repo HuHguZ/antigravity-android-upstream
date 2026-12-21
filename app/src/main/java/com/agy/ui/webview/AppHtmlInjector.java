@@ -15,7 +15,7 @@ public final class AppHtmlInjector {
     /** Web layer generates the ready signal under generated/patches. */
     private static final String READY_SCRIPT = "./generated/patches/startup_ready.js";
     private static final String CSP = "default-src 'self' https: data: blob:; "
-            + "script-src 'self' 'unsafe-inline' 'unsafe-eval' blob: data:; "
+            + "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob: data:; "
             + "style-src 'self' 'unsafe-inline' https:; "
             + "img-src 'self' https: http://localhost:* http://127.0.0.1:* data: blob:; "
             + "font-src 'self' https: data:; "

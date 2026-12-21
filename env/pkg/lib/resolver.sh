@@ -19,30 +19,46 @@ valid_package_name() {
     [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9+._-]*$ ]]
 }
 
-# choose_dep TERM -> package line (no repository prefix) or empty
-choose_dep() {
-    local term="$1" out="" alt nm con op ver line tab=$'\t'
-    while IFS= read -r alt; do
-        alt="$(printf '%s' "$alt" | sed 's/^ *//; s/ *$//')"
+# _choose_dep_into VARNAME TERM -> sets VARNAME to package line (no repo prefix)
+_choose_dep_into() {
+    local _outvar="$1" term="$2" out="" alt nm con op ver entry line lver tab=$'\t'
+    local alts=()
+    IFS='|' read -ra alts <<< "$term"
+    for alt in "${alts[@]}"; do
+        alt="${alt#"${alt%%[![:space:]]*}"}"
+        alt="${alt%"${alt##*[![:space:]]}"}"
         [ -n "$alt" ] || continue
-        nm="$(printf '%s' "$alt" | sed 's/(.*//; s/\[.*//; s/:.*//; s/[[:space:]]*$//')"
-        con="$(printf '%s' "$alt" | sed -n 's/.*(\([^)]*\)).*/\1/p')"
-        op="$(printf '%s' "$con" | awk '{print $1}')"
-        ver="$(printf '%s' "$con" | awk '{print $2}')"
+        nm="${alt%%(*}"
+        nm="${nm%%[*}"
+        nm="${nm%%:*}"
+        nm="${nm%"${nm##*[![:space:]]}"}"
         [ -n "$nm" ] || continue
-        line="$(index_lookup "$nm")"; line="${line#*"$tab"}"
-        if [ -z "$line" ]; then
-            line="$(index_provider "$nm")"; line="${line#*"$tab"}"
+        con=""; op=""; ver=""
+        if [[ "$alt" == *"("*")"* ]]; then
+            con="${alt#*(}"
+            con="${con%%)*}"
+            read -r op ver _ <<< "$con"
         fi
-        [ -n "$line" ] || continue
+        _index_lookup_into entry "$nm"
+        if [ -z "$entry" ]; then
+            entry="$(index_provider "$nm")"
+        fi
+        [ -n "$entry" ] || continue
+        line="${entry#*"$tab"}"
         if [ -n "$ver" ]; then
-            ver_satisfies "$(printf '%s' "$line" | cut -f2)" "$op" "$ver" || continue
+            IFS=$'\t' read -r _ lver _ <<< "$line"
+            ver_satisfies "$lver" "$op" "$ver" || continue
         fi
         out="$line"; break
-    done <<EOF
-$(printf '%s' "$term" | tr '|' '\n')
-EOF
-    [ -n "$out" ] && printf '%s\n' "$out"
+    done
+    printf -v "$_outvar" '%s' "$out"
+}
+
+# choose_dep TERM -> package line (no repository prefix) or empty
+choose_dep() {
+    local _res
+    _choose_dep_into _res "$1"
+    [ -n "$_res" ] && printf '%s\n' "$_res"
 }
 
 # resolve NAME... -> complete install order, dependencies first. Fails closed
@@ -56,18 +72,19 @@ resolve() {
             failed=1; break
         fi
         db_exists "$name" && continue
-        entry="$(index_lookup "$name")"
+        _index_lookup_into entry "$name"
         if [ -z "$entry" ]; then
             provider="$(index_provider "$name")"
             if [ -z "$provider" ]; then
                 warn "unknown package or provider: $name"
                 failed=1; break
             fi
-            line="${provider#*"$tab"}"; rootname="$(printf '%s' "$line" | cut -f1)"
+            line="${provider#*"$tab"}"
         else
-            line="${entry#*"$tab"}"; rootname="$(printf '%s' "$line" | cut -f1)"
+            line="${entry#*"$tab"}"
         fi
-        if ! r_visit "$rootname" "$work"; then
+        IFS=$'\t' read -r rootname _ <<< "$line"
+        if ! r_visit "$rootname" "$work" "$line"; then
             failed=1; break
         fi
     done
@@ -79,33 +96,40 @@ resolve() {
 }
 
 r_visit() {
-    local name="$1" work="$2" line deps term cand cname tab=$'\t'
+    local name="$1" work="$2" line="${3:-}" entry dep pdep deps term cand cname tab=$'\t'
+    local terms=()
     valid_package_name "$name" || { warn "invalid package name in index: $name"; return 1; }
     [ -f "$work/done/$name" ] && return 0
     db_exists "$name" && return 0
     [ -f "$work/doing/$name" ] && { warn "dependency cycle at: $name"; return 1; }
-    line="$(index_lookup "$name")"; line="${line#*"$tab"}"
+    if [ -z "$line" ]; then
+        _index_lookup_into entry "$name"
+        line="${entry#*"$tab"}"
+    fi
     [ -n "$line" ] || { warn "unknown package in dependency closure: $name"; return 1; }
     mkdir -p "$work/done" "$work/doing"
     : > "$work/doing/$name"
-    deps="$(printf '%s' "$line" | cut -f5) $(printf '%s' "$line" | cut -f6)"
-    while IFS= read -r term; do
-        term="$(printf '%s' "$term" | sed 's/^ *//; s/ *$//')"
+    local _f=()
+    IFS=$'\x1f' read -r -a _f <<< "${line//$'\t'/$'\x1f'}"
+    dep="${_f[4]:-}"; pdep="${_f[5]:-}"
+    deps="$dep,$pdep"
+    IFS=',' read -ra terms <<< "$deps"
+    for term in "${terms[@]}"; do
+        term="${term#"${term%%[![:space:]]*}"}"
+        term="${term%"${term##*[![:space:]]}"}"
         [ -n "$term" ] || continue
-        cand="$(choose_dep "$term")"
+        _choose_dep_into cand "$term"
         if [ -z "$cand" ]; then
             warn "cannot resolve dependency: $term (for $name)"
             rm -f "$work/doing/$name"
             return 1
         fi
-        cname="$(printf '%s' "$cand" | cut -f1)"
-        if ! r_visit "$cname" "$work"; then
+        IFS=$'\t' read -r cname _ <<< "$cand"
+        if ! r_visit "$cname" "$work" "$cand"; then
             rm -f "$work/doing/$name"
             return 1
         fi
-    done <<EOF
-$(printf '%s' "$deps" | tr ',' '\n')
-EOF
+    done
     rm -f "$work/doing/$name"
     : > "$work/done/$name"
     printf '%s\n' "$name" >> "$work/order"

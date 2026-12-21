@@ -11,6 +11,7 @@ import com.agy.runtime.RuntimeManager;
 
 import java.io.File;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Foreground host for the patched core (language_server). Holds a wake lock,
@@ -30,6 +31,7 @@ public final class CoreServerService extends Service {
     private com.agy.log.LogRingBuffer logBuffer;
     private com.agy.gateway.SystemGatewayServer gatewayServer;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean daemonStarted = new AtomicBoolean(false);
     private volatile boolean destroyed;
 
     @Override
@@ -51,29 +53,28 @@ public final class CoreServerService extends Service {
         CoreRuntimeState.serverUrl = null;
 
         ForegroundNotification.start(this);
-        wakeLock = new WakeLockHolder();
-        wakeLock.acquire(this);
-
         openUrlWatcher = new OpenUrlWatcher(this);
-        openUrlWatcher.start();
-
         coreEventWatcher = new CoreEventWatcher(this);
-
-        mcpConfigWatcher = new com.agy.runtime.McpConfigWatcher(this, runtime);
-        mcpConfigWatcher.start();
 
         supervisor = new CoreProcessSupervisor(this, runtime, openUrlWatcher, coreEventWatcher, logBuffer,
                 this::onSupervisorTerminated);
+        supervisor.setReadyListener(this::startBackgroundDaemonOnce);
         supervisor.start();
 
-        startBackgroundDaemon();
+        wakeLock = new WakeLockHolder();
+        wakeLock.acquire(this);
+        openUrlWatcher.start();
+
+        mcpConfigWatcher = new com.agy.runtime.McpConfigWatcher(this, runtime);
+        mcpConfigWatcher.start();
     }
 
-    private void startBackgroundDaemon() {
+    private void startBackgroundDaemonOnce() {
+        if (destroyed || !daemonStarted.compareAndSet(false, true)) {
+            return;
+        }
         new Thread(() -> {
             try {
-                // Give runtime environment a brief moment to stabilize
-                Thread.sleep(1500);
                 File daemonBin = new File(getFilesDir(), "usr/bin/agy-daemon");
                 if (daemonBin.canExecute()) {
                     Log.i(TAG, "Starting autonomous background daemon...");

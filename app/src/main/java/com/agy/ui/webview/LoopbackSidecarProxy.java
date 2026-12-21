@@ -521,10 +521,29 @@ public final class LoopbackSidecarProxy {
     private static final class DisconnectingInputStream extends FilterInputStream {
         private final HttpURLConnection conn;
         private final AtomicBoolean closed = new AtomicBoolean(false);
+        private volatile boolean reachedEof = false;
 
         DisconnectingInputStream(InputStream in, HttpURLConnection conn) {
             super(in);
             this.conn = conn;
+        }
+
+        @Override
+        public int read() throws IOException {
+            int b = super.read();
+            if (b == -1) {
+                reachedEof = true;
+            }
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            int n = super.read(b, off, len);
+            if (n == -1) {
+                reachedEof = true;
+            }
+            return n;
         }
 
         @Override
@@ -535,7 +554,11 @@ public final class LoopbackSidecarProxy {
             try {
                 super.close();
             } finally {
-                conn.disconnect();
+                // Only tear down the connection if the stream was aborted/not drained
+                // (e.g. SSE cancel); fully-read responses return cleanly to the keep-alive pool.
+                if (!reachedEof) {
+                    conn.disconnect();
+                }
             }
         }
     }

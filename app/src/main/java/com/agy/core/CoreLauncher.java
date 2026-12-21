@@ -6,10 +6,13 @@ import android.util.Log;
 
 import com.agy.runtime.RuntimeManager;
 import com.agy.util.ProcessUtils;
+import com.agy.util.StartupPerf;
 
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 
 /** Installs (phase 1 + phase 2) then launches the patched core process. */
 public final class CoreLauncher {
@@ -63,13 +66,29 @@ public final class CoreLauncher {
         }
     }
 
+    private static boolean isLoopbackPortOpen(int port) {
+        if (port <= 0 || port > 65535) {
+            return false;
+        }
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", port), 30);
+            return true;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
     public static Process launch(RuntimeManager runtime, File filesDir) throws IOException {
-        // Pre-flight: kill any zombie/orphan core instances to release the fixed loopback port
-        killOrphanCoreProcesses();
+        StartupPerf.mark("CoreLauncher.launchStart");
+        // Only scan every /proc/<pid>/cmdline when the fixed loopback port is already bound.
+        if (isLoopbackPortOpen(runtime.getHttpsPort())) {
+            killOrphanCoreProcesses();
+        }
 
         // Phase 1 only: extract + verify the core (fail-closed, throws on
         // corruption) and return. Never wait on the ~90 MB bionic env here.
         runtime.installCore();
+        StartupPerf.mark("CoreLauncher.installCoreDone");
         // Phase 2: env toolchain + bridges on a daemon thread, deferred
         // by 3500ms to avoid peak disk I/O throttling during startup.
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
@@ -82,6 +101,8 @@ public final class CoreLauncher {
         pb.directory(filesDir);
         pb.redirectErrorStream(true);
         runtime.applyEnvironment(pb);
-        return pb.start();
+        Process proc = pb.start();
+        StartupPerf.mark("CoreLauncher.coreSpawned");
+        return proc;
     }
 }
