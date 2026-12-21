@@ -488,8 +488,8 @@ function isSettingsHeadingPresent(el) {
 function findSettingsInjectionHost() {
   if (!doc) return null;
 
-  // 1. Primary: match v2.35.2 Settings page wrapper (YU component), which renders
-  //    <h2>Appearance|Application|General</h2> inside a max-w-2xl column followed by
+  // 1. Primary: match v2.35.2 / v2.42.0 Settings page wrapper (YU component), which renders
+  //    <h2>Appearance|Application|General|Preferences|System</h2> inside a max-w-2xl column followed by
   //    a sibling content container (<div class="flex flex-col gap-8 w-full">).
   //    Using h2 avoids latching onto <h3>General</h3> subsections inside Account or
   //    Notifications screens. Do not reject opacity:0 during entrance transitions.
@@ -503,7 +503,7 @@ function findSettingsInjectionHost() {
     var ph = pageHeadings[p];
     if (!ph || isOwnBridgeElement(ph)) continue;
     var pText = (ph.textContent || '').trim();
-    if (!/^(Appearance|Application|General)$/i.test(pText)) continue;
+    if (!/^(Appearance|Application|General|Preferences|System)$/i.test(pText)) continue;
     if (!isSettingsHeadingPresent(ph)) continue;
 
     // Walk up to the YU page column (contains header block + children container).
@@ -544,7 +544,7 @@ function findSettingsInjectionHost() {
       var headings = w.querySelectorAll ? w.querySelectorAll('h1, h2, h3, [role="heading"]') : [];
       for (var h = 0; h < headings.length; h++) {
         var hText = (headings[h].textContent || '').trim();
-        if (/^(Appearance|Application)$/i.test(hText)) {
+        if (/^(Appearance|Application|General|Preferences|System)$/i.test(hText)) {
           headingMatch = true;
           break;
         }
@@ -558,7 +558,7 @@ function findSettingsInjectionHost() {
     }
 
     var txt = ((card.textContent || '') + ' ' + (section.textContent || '') + ' ' + (screen.textContent || '')).slice(0, 1600);
-    if (/\b(Appearance|Application)\b/.test(txt) && /\b(Theme|Contrast|Font|Chat|Terminal|Conversation|General|Remote Control|Updates|Desktop Mode)\b/.test(txt)) {
+    if (/\b(Appearance|Application|Preferences|System)\b/.test(txt) && /\b(Theme|Contrast|Font|Chat|Terminal|Conversation|General|Remote Control|Updates|Desktop Mode|Voice|Permissions)\b/.test(txt)) {
       preferredHost = screen;
       break;
     }
