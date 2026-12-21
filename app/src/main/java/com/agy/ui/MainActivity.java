@@ -136,7 +136,7 @@ public class MainActivity extends Activity
                 handler.postDelayed(new Runnable() {
                     @Override
                     public void run() {
-                        if (appLoaded && !splash.isFatalShown()) {
+                        if (appLoaded && !uiReady && !splash.isFatalShown()) {
                             Log.w(TAG, "watchdog: auto-dismissing splash after timeout");
                             dismissSplash();
                         }
