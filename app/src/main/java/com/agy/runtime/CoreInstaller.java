@@ -6,6 +6,7 @@ import android.util.Log;
 import com.agy.install.EnvInstaller;
 import com.agy.util.AssetUnpacker;
 import com.agy.util.FileModeUtil;
+import com.agy.util.StartupPerf;
 
 import java.io.File;
 import java.io.IOException;
@@ -57,17 +58,38 @@ public final class CoreInstaller {
         }
         // Exec bits are set once at extraction (and on every generated bridge), so
         // no recursive chmod is needed on a warm launch.
-        rm.writeNetworkConfig();
-        rm.startNetworkMonitor();
+        // On warm launches where etc/resolv.conf and etc/hosts already exist,
+        // refresh DNS config and register the network callback asynchronously so
+        // ConnectivityManager IPC + flash fsync don't block spawning language_server.
+        File etcDir = new File(ctx.getFilesDir(), "etc");
+        File resolvFile = new File(etcDir, "resolv.conf");
+        File hostsFile = new File(etcDir, "hosts");
+        if (resolvFile.isFile() && resolvFile.length() > 0 && hostsFile.isFile()) {
+            Thread netThread = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    rm.writeNetworkConfig();
+                    rm.startNetworkMonitor();
+                }
+            }, "NetworkConfigInit");
+            netThread.setDaemon(true);
+            netThread.start();
+        } else {
+            rm.writeNetworkConfig();
+            rm.startNetworkMonitor();
+        }
+        StartupPerf.mark("CoreInstaller.networkReady");
         OnboardingSeeder.seed(ctx, rm.getAppDataDir(), rm.getProjectsDir());
-        // Always ensure fallback shells and open-url shims are installed
-        // in runtime/bin immediately regardless of whether the bionic prefix is extracted.
-        ShellBridgeInstaller.installFallbackBridges(rm.getBinDir(), ctx);
-        ShellBridgeInstaller.installOpenUrlShims(rm.getBinDir(), ctx);
-        // If the env prefix survived a previous launch, its bridges are cheap to
-        // (re)write now. A fresh env install rewrites them when it finishes.
+        StartupPerf.mark("CoreInstaller.onboardingDone");
         if (EnvInstaller.isInstalled(ctx)) {
+            // ShellBridgeInstaller.install() ensures fallback shells and open-url
+            // shims when the marker is stale/missing without duplicating work on warm launch.
             ShellBridgeInstaller.install(rm);
+        } else {
+            // Always ensure fallback shells and open-url shims exist immediately
+            // even before the bionic prefix is extracted.
+            ShellBridgeInstaller.installFallbackBridges(rm.getBinDir(), ctx);
+            ShellBridgeInstaller.installOpenUrlShims(rm.getBinDir(), ctx);
         }
     }
 

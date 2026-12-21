@@ -41,6 +41,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <permission
         android:name="com.agy.permission.INTERNAL_BROADCAST"
         android:protectionLevel="signature" />
@@ -77,9 +79,23 @@
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- No deep-link intent-filter: the core's OAuth success URL is left
-             untouched and the app never intercepts the browser handoff, so the
-             original login flow runs unmodified. -->
+        <!-- No wildcard deep-link intent-filter on MainActivity: OAuth browser
+             callbacks stay untouched. DeepLinkActivity handles only
+             antigravity://open?prompt=<text> via a strict host="open" filter. -->
+        <activity
+            android:name="com.agy.ui.DeepLinkActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="antigravity" android:host="open" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name="com.agy.ui.launcher.LauncherDarkActivity"
@@ -115,6 +131,45 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name="com.agy.ui.ShareReceiverActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+
         <receiver
             android:name="com.agy.runtime.TorchReceiver"
             android:exported="false">
@@ -123,10 +178,19 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name="com.agy.core.ApprovalActionReceiver"
+            android:exported="false" />
+
         <service
             android:name="com.agy.core.CoreServerService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name="com.agy.core.VoiceForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <provider
             android:name="com.agy.util.AppFileProvider"

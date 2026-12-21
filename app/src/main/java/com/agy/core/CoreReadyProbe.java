@@ -7,6 +7,8 @@ import com.agy.util.CoreUrl;
 import com.agy.util.ProcessUtils;
 
 import java.io.InputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.security.cert.Certificate;
@@ -30,6 +32,14 @@ public final class CoreReadyProbe {
         HttpsURLConnection connection = null;
         try {
             if (context == null) {
+                return false;
+            }
+            // Fast raw TCP pre-check avoids building an HttpsURLConnection and
+            // attempting a TLS handshake every 60ms before the core binds its port.
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress("127.0.0.1", port), 100);
+            } catch (Exception notListening) {
+                ProcessUtils.sleep(RETRY_SLEEP_MS);
                 return false;
             }
             URL url = new URL(CoreUrl.startUrl(port));

@@ -7,9 +7,13 @@ db_files() { printf '%s/%s.files' "$PKG_DB" "$1"; }
 db_exists() { [ -f "$(db_meta "$1")" ]; }
 
 db_get() {
-    local f; f="$(db_meta "$1")"
+    local f="$PKG_DB/$1.meta" key="$2" line
     [ -f "$f" ] || return 1
-    sed -n "s/^$2=//p" "$f" | head -n 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+            "$key"=*) printf '%s\n' "${line#"$key"=}"; return 0 ;;
+        esac
+    done < "$f"
 }
 
 # db_put NAME VERSION ARCH < files-list
@@ -49,18 +53,30 @@ db_sync_dpkg() {
     local status="${PREFIX}/var/lib/dpkg/status"
     [ -f "$status" ] || return 0
     ensure_dirs
-    local pkg="" ver="" arch=""
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in
-            Package:*) pkg="${line#Package: }"; pkg="$(printf '%s' "$pkg" | tr -d ' \r\n\t')" ;;
-            Version:*) ver="${line#Version: }"; ver="$(printf '%s' "$ver" | tr -d ' \r\n\t')" ;;
-            Architecture:*) arch="${line#Architecture: }"; arch="$(printf '%s' "$arch" | tr -d ' \r\n\t')" ;;
-            Status:*installed)
-                if [ -n "$pkg" ] && [ -n "$ver" ] && ! db_exists "$pkg"; then
-                    db_put "$pkg" "$ver" "${arch:-aarch64}" </dev/null
-                fi
-                ;;
-            "") pkg=""; ver=""; arch="" ;;
-        esac
-    done < "$status"
+    local stamp="$PKG_DB/.dpkg_stamp" sig="" saved=""
+    sig="$(stat -c '%Y:%s' "$status" 2>/dev/null || true)"
+    if [ -n "$sig" ] && [ -f "$stamp" ]; then
+        IFS= read -r saved < "$stamp" || true
+        [ "$saved" = "$sig" ] && return 0
+    fi
+    local pkg ver arch
+    while IFS=$'\t' read -r pkg ver arch; do
+        if [ -n "$pkg" ] && [ -n "$ver" ] && [ ! -f "$PKG_DB/$pkg.meta" ]; then
+            db_put "$pkg" "$ver" "${arch:-aarch64}" </dev/null
+        fi
+    done < <(LC_ALL=C awk '
+        function flush() {
+            if (inst && pkg != "" && ver != "") {
+                print pkg "\t" ver "\t" (arch != "" ? arch : "aarch64")
+            }
+            pkg = ""; ver = ""; arch = ""; inst = 0
+        }
+        /^Package:/      { v = substr($0, 9);  gsub(/[ \r\t]/, "", v); pkg = v; next }
+        /^Version:/      { v = substr($0, 9);  gsub(/[ \r\t]/, "", v); ver = v; next }
+        /^Architecture:/ { v = substr($0, 14); gsub(/[ \r\t]/, "", v); arch = v; next }
+        /^Status:.*installed[ \r\t]*$/ { inst = 1; next }
+        /^$/ { flush(); next }
+        END { flush() }
+    ' "$status")
+    [ -n "$sig" ] && printf '%s\n' "$sig" > "$stamp"
 }

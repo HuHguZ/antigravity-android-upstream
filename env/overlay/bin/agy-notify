@@ -1,10 +1,18 @@
 #!/data/user/0/com.agy/files/usr/bin/bash
-# agy-notify - Post and manage Android notifications.
+# agy-notify - Post and manage clickable, Antigravity-branded Android notifications.
 set -e
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 PREFIX="${PREFIX:-$(cd -- "$SCRIPT_DIR/.." 2>/dev/null && pwd)}"
+HOME_DIR="${HOME:-$(dirname "$PREFIX")}"
 RISH_BIN="$PREFIX/bin/rish"
+SHARE_DIR="$PREFIX/share/agy-notify-dex"
+DEX_SRC="$SHARE_DIR/agy_notify.jar"
+ICON_SMALL_SRC="$SHARE_DIR/ic_notification.png"
+ICON_LARGE_SRC="$SHARE_DIR/ic_launcher_round.png"
+DEX_TMP="/data/local/tmp/agy_notify.jar"
+ICON_SMALL_TMP="/data/local/tmp/agy_ic_notification.png"
+ICON_LARGE_TMP="/data/local/tmp/agy_ic_launcher.png"
 
 USAGE="Usage: agy-notify [post|cancel|list] [options]
 Commands:
@@ -19,7 +27,7 @@ shift || true
 TITLE="Antigravity"
 SUBTITLE=""
 MESSAGE=""
-TAG="agy_$(date +%s)"
+TAG="agy_turn_done"
 
 if [ "$CMD" = "cancel" ]; then
     if [ "$#" -ne 1 ] || [ -z "$1" ]; then
@@ -62,6 +70,94 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+_HAVE_ADB=""
+detect_adb() {
+    if [ -z "$_HAVE_ADB" ]; then
+        if command -v adb >/dev/null 2>&1 && adb devices 2>/dev/null | grep -q "device$"; then
+            _HAVE_ADB="1"
+        else
+            _HAVE_ADB="0"
+        fi
+    fi
+    [ "$_HAVE_ADB" = "1" ]
+}
+
+run_shell() {
+    if detect_adb; then
+        adb shell "$1" 2>/dev/null
+    elif [ -x "$RISH_BIN" ]; then
+        "$RISH_BIN" -c "$1" 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+json_escape() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/\r/\\r/g' -e 's/\t/\\t/g' | awk 'NR>1{printf "\\n"}{printf "%s",$0}'
+}
+
+gateway_notify() {
+    local action="$1" title="$2" body="$3" tag="$4"
+    local port_file="$HOME_DIR/logs/gateway.port"
+    local token_file="$HOME_DIR/logs/gateway.token"
+    local gw_port="${AGY_GATEWAY_PORT:-}"
+    local gw_token="${AGY_GATEWAY_TOKEN:-}"
+    if [ -z "$gw_port" ] && [ -f "$port_file" ]; then
+        gw_port="$(tr -d '\r\n ' < "$port_file" 2>/dev/null || true)"
+    fi
+    if [ -z "$gw_token" ] && [ -f "$token_file" ]; then
+        gw_token="$(tr -d '\r\n ' < "$token_file" 2>/dev/null || true)"
+    fi
+    [ -n "$gw_port" ] && [ -n "$gw_token" ] || return 1
+    command -v curl >/dev/null 2>&1 || return 1
+
+    local payload
+    if [ "$action" = "cancel" ]; then
+        payload="{\"command\":\"notify\",\"payload\":{\"action\":\"cancel\",\"tag\":\"$(json_escape "$tag")\",\"id\":2001}}"
+    else
+        payload="{\"command\":\"notify\",\"payload\":{\"action\":\"post\",\"tag\":\"$(json_escape "$tag")\",\"id\":2001,\"channel\":\"agy_alerts\",\"title\":\"$(json_escape "$title")\",\"message\":\"$(json_escape "$body")\"}}"
+    fi
+    local resp
+    resp="$(curl -sS -m 2 -X POST "http://127.0.0.1:${gw_port}/gateway" \
+        -H "Content-Type: application/json" \
+        -H "X-AGY-Token: ${gw_token}" \
+        -d "$payload" 2>/dev/null)" || return 1
+    case "$resp" in
+        *'"ok":true'*|*'"ok": true'*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+sync_asset() {
+    local src="$1"
+    local dst="$2"
+    [ -f "$src" ] || return 0
+    local stamp_dir="${TMPDIR:-$PREFIX/tmp}"
+    local stamp_file="$stamp_dir/.agy-notify-sync.$(basename "$dst")"
+    local src_sig
+    src_sig="$(stat -c '%s:%Y' "$src" 2>/dev/null || wc -c < "$src" 2>/dev/null | tr -d ' ')"
+    if [ -f "$stamp_file" ] && [ "$(cat "$stamp_file" 2>/dev/null || true)" = "$src_sig" ]; then
+        return 0
+    fi
+    local src_size dst_size
+    src_size=$(wc -c < "$src" 2>/dev/null | tr -d ' ')
+    dst_size=$(run_shell "wc -c < $dst 2>/dev/null || echo 0" | tr -d '\r ')
+    if [ "$src_size" != "$dst_size" ]; then
+        if detect_adb; then
+            adb push "$src" "$dst" >/dev/null 2>&1 || return 0
+        else
+            run_shell "cp -f $(printf %q "$src") $dst && chmod 644 $dst" || return 0
+        fi
+    fi
+    mkdir -p "$stamp_dir" 2>/dev/null || true
+    printf '%s' "$src_sig" > "$stamp_file" 2>/dev/null || true
+}
+
+clear_asset_stamps() {
+    local stamp_dir="${TMPDIR:-$PREFIX/tmp}"
+    rm -f "$stamp_dir/.agy-notify-sync."* 2>/dev/null || true
+}
+
 if [ "$CMD" = "post" ]; then
     if [ -z "$MESSAGE" ] && [ -n "$TITLE" ]; then
         MESSAGE="$TITLE"
@@ -73,44 +169,45 @@ if [ "$CMD" = "post" ]; then
         BODY_TEXT="[$SUBTITLE] $MESSAGE"
     fi
 
-    if [ -x "$RISH_BIN" ]; then
-        # Optional high-resolution logo cache with safe fallback to system default icon.
-        LOGO_CACHE="/data/local/tmp/agy_logo.png"
-        SRC_LOGO=""
-        for candidate in "${AGY_LOGO:-}" "$PREFIX/share/antigravity/logo.png" "$PREFIX/share/pixmaps/antigravity.png"; do
-            if [ -n "$candidate" ] && [ -f "$candidate" ]; then
-                SRC_LOGO="$candidate"
-                break
-            fi
-        done
-
-        LARGE_ICON_OPT=""
-        if [ -n "$SRC_LOGO" ]; then
-            if ! "$RISH_BIN" -c "test -f $LOGO_CACHE" 2>/dev/null; then
-                "$RISH_BIN" -c "cp -f $(printf %q "$SRC_LOGO") $(printf %q "$LOGO_CACHE") && chmod 644 $(printf %q "$LOGO_CACHE")" 2>/dev/null || true
-            fi
-            if "$RISH_BIN" -c "test -f $LOGO_CACHE" 2>/dev/null; then
-                LARGE_ICON_OPT="-I file://$LOGO_CACHE"
-            fi
-        fi
-
-        "$RISH_BIN" -c "cmd notification post -S bigtext $LARGE_ICON_OPT -t $(printf %q "$TITLE") $(printf %q "$TAG") $(printf %q "$BODY_TEXT")" 2>/dev/null && exit 0
+    # Fast path: post directly via in-process SystemGatewayServer (~1-5ms)
+    # instead of spawning multiple rish/app_process JVM cold boots.
+    if gateway_notify "post" "$TITLE" "$BODY_TEXT" "$TAG"; then
+        exit 0
     fi
 
-    cmd notification post -S bigtext -t "$TITLE" "$TAG" "$BODY_TEXT" 2>/dev/null && exit 0 || true
+    if [ -z "${AGY_PACKAGE:-}" ]; then
+        case "${HOME:-$PREFIX}" in
+            */com.agy.dev/*|*/com.agy.dev) AGY_PACKAGE="com.agy.dev" ;;
+            */data/user/*/*)
+                _agy_pkg="$(printf '%s' "${HOME:-$PREFIX}" | sed -n 's|.*/data/user/[0-9][0-9]*/\([^/]*\).*|\1|p')"
+                AGY_PACKAGE="${_agy_pkg:-com.agy}"
+                ;;
+            *) AGY_PACKAGE="com.agy" ;;
+        esac
+    fi
+
+    if [ -f "$DEX_SRC" ]; then
+        sync_asset "$DEX_SRC" "$DEX_TMP"
+        sync_asset "$ICON_SMALL_SRC" "$ICON_SMALL_TMP"
+        sync_asset "$ICON_LARGE_SRC" "$ICON_LARGE_TMP"
+        if run_shell "CLASSPATH=$DEX_TMP /system/bin/app_process /system/bin AgyClickableNotify $(printf %q "$TITLE") $(printf %q "$BODY_TEXT") $(printf %q "$TAG") $(printf %q "$AGY_PACKAGE")"; then
+            exit 0
+        fi
+        # Clear cached stamps in case /data/local/tmp was wiped externally.
+        clear_asset_stamps
+    fi
+
+    run_shell "cmd notification post -S bigtext -t $(printf %q "$TITLE") $(printf %q "$TAG") $(printf %q "$BODY_TEXT")" && exit 0 || true
     echo "[agy-notify] notification queued: $TITLE - $MESSAGE"
 
 elif [ "$CMD" = "cancel" ]; then
-    if [ -x "$RISH_BIN" ]; then
-        "$RISH_BIN" -c "cmd notification cancel $(printf %q "$TAG")" 2>/dev/null || true
+    if gateway_notify "cancel" "" "" "$TAG"; then
+        exit 0
     fi
+    run_shell "cmd notification cancel $(printf %q "$TAG")" || true
 
 elif [ "$CMD" = "list" ]; then
-    if [ -x "$RISH_BIN" ]; then
-        "$RISH_BIN" -c "dumpsys notification --noredact" 2>/dev/null | grep -E "pkg=|android.title=|android.text=" | head -n 40
-    else
-        echo "[agy-notify] rish unavailable to inspect system notification tray"
-    fi
+    run_shell "dumpsys notification --noredact" | grep -E "pkg=|android.title=|android.text=" | head -n 40 || true
 
 else
     echo "$USAGE"

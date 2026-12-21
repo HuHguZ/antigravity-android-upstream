@@ -5,8 +5,10 @@ import android.util.Log;
 
 import com.agy.net.DnsCollector;
 import com.agy.util.AtomicFileWriter;
+import com.agy.util.IoUtil;
 
 import java.io.File;
+import java.io.FileInputStream;
 
 /**
  * The core reads "etc//resolv.conf" (cwd = getFilesDir()). Android has no
@@ -31,7 +33,19 @@ public final class NetworkConfigWriter {
         for (String ip : DnsCollector.collectDnsServers(appContext)) {
             resolv.append("nameserver ").append(ip).append('\n');
         }
-        AtomicFileWriter.writeText(new File(etc, "resolv.conf"), resolv.toString());
-        AtomicFileWriter.writeText(new File(etc, "hosts"), "127.0.0.1 localhost\n");
+        writeIfChanged(new File(etc, "resolv.conf"), resolv.toString());
+        writeIfChanged(new File(etc, "hosts"), "127.0.0.1 localhost\n");
+    }
+
+    private static void writeIfChanged(File target, String content) {
+        if (target.isFile() && target.length() == content.length()) {
+            try (FileInputStream in = new FileInputStream(target)) {
+                if (content.equals(IoUtil.readAll(in, "UTF-8"))) {
+                    return;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        AtomicFileWriter.writeText(target, content);
     }
 }

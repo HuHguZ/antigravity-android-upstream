@@ -51,6 +51,37 @@ No PRoot, chroot, or virtualization overhead. Antigravity runs **bare-metal insi
 
 ---
 
+### What's New in This Fork (vs. Upstream & Parent)
+
+Summary of features, security hardening, and performance work added in `algomancerx/antigravity-android-upstream` relative to [`werdio325-png/antigravity-android`](https://github.com/werdio325-png/antigravity-android) and [`HuHguZ/antigravity-android-upstream`](https://github.com/HuHguZ/antigravity-android-upstream):
+
+#### Core & Mobile UI Features
+* **v2.40.0 Lockstep Core & Web UI:** Upgraded core + frontend with **Conversation Forking**.
+* **Deep Links (`DeepLinkActivity`):** Launches prompts directly via `antigravity://open?prompt=<text>` with strict `host="open"` filtering so OAuth callbacks stay isolated.
+* **Touch Reading & Media Controls:** Floating **scroll-to-top button** (`scroll_top.js`) and **lightbox pinch-to-zoom / double-tap zoom** (`image_zoom.js`) in `mobile_bridge.js`.
+* **Context-Aware Extra-Keys Bar:** Gated to show only when the terminal is active/focused (`setTerminalActive`).
+* **Native Settings Card:** Android Tools card styled with native theme tokens and expanded host matching (`Appearance`, `Application`, `General`, `Preferences`, `System`).
+* **Side-by-Side Branch APKs:** Builder/CI derives a distinct package ID per non-`main` branch for installing test builds alongside `com.agy`.
+
+#### MCP, Runtime & Security Hardening
+* **Native `github-mcp-server`:** Downloads/installs the native binary with `/etc/resolv.conf` → `etc//resolv.conf` patching and `.resolv.stamp` caching.
+* **Browser Vault Blocklist:** `agy-mcp-browser` blocks password-manager vault domains (covered by `env/tests/test_mcp_browser.py`).
+* **Gateway Auth:** `SystemGatewayServer` enforces per-session `X-AGY-Token` auth (`logs/gateway.token`, mode `0600`) and rejects requests with an `Origin` header.
+* **Sidecar & WebView Fixes:** `LoopbackSidecarProxy` preserves HTTP keep-alive connections after EOF and strips conditional cache headers; `AppHtmlInjector` enables `'wasm-unsafe-eval'` in CSP `script-src`; improved `openssl`/`libcrypto` handling for Node.js & Swarm sidecar.
+
+#### Startup & Runtime Performance
+* **Faster Cold Start** *(measured on-device via `StartupPerf` on `com.gravity.feat`)*:
+  * `coreReady`: `+2,279 ms` → **`+1,205 ms`** (**−47%**)
+  * `webUiReady`: `+6,521 ms` → **`+4,892 ms`** (**−25%**)
+  * Driven by early `CoreServerService` + `CoreProcessSupervisor` launch, async warm `NetworkConfigWriter` (skipping unchanged `fsync()` writes), `.agy-bridges` (`BRIDGE_FORMAT = 6`) and `.onboarding-seeded.stamp` warm caches, guarded `/proc` orphan scanning, raw TCP pre-check before TLS in `CoreReadyProbe`, deferred `agy-daemon start`, and monotonic `StartupPerf` phase logging.
+* **Faster `pkg` (~5.6–7.6×)** *(measured vs. `com.agy` baseline)*:
+  * `pkg list`: `0.912 s` → **`0.164 s`** | `pkg search curl`: `0.929 s` → **`0.122 s`**
+  * Single-pass `.deb` extraction (`deb_extract_and_list`), stale-only TSV rebuilds (`index_ensure_tsvs`), `db_sync_dpkg` stamp caching, and fewer subprocess forks.
+* **Runtime Efficiency:** `agy-notify` `SystemGatewayServer` HTTP fast-path + cached sync stamps, `agy-fix-paths` single-pass Python rewriter, `EventBroker` in-process `file_sink.py` fast-path, cached `LocalAssetServer` canonical `webDir`, removed redundant WebView `LAYER_TYPE_HARDWARE` offscreen FBO copy, and `GOMAXPROCS=4` cap on >4-core big.LITTLE SoCs.
+* **`liblse_compat` Improvements:** HWCAP/`/proc/cpuinfo` preload gating, accurate `acq`/`rel` ordering, and lazy binary rewriting in `env/liblse_compat/liblse_compat.c` *(prebuilt `liblse_compat.so` rebuild pending for ARMv8.0-A devices)*.
+
+---
+
 ### Key Features
 
 * **Autonomous Agent:** Plans tasks, edits code across project trees, executes shell tools, and fixes build errors.

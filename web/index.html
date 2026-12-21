@@ -3,13 +3,29 @@
   <head>
     <meta charset="UTF-8" />
     <title>Jetski Web</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0" />
-    <!-- Preconnect secondary CDNs for dynamic UI icons (Drive, Docs, Colab) -->
-    <link rel="preconnect" href="https://www.gstatic.com" />
-    <link rel="preconnect" href="https://ssl.gstatic.com" />
-    <!-- Preconnect to font origins for dynamic Google Symbols loading -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, interactive-widget=resizes-content" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      // Polyfill Node process global for third-party libraries (e.g. TanStack Virtual)
+      window.process = window.process || {};
+      window.process.env = window.process.env || {};
+      if (!window.process.env.NODE_ENV) {
+        window.process.env.NODE_ENV = window.__APP_CONFIG__?.devMode ? "development" : "production";
+      }
+      // Set process.platform from the user agent. This MUST happen here, before
+      // any bundle (and therefore vscode-uri) loads. Since we are forced to set
+      // windows.process, we must also set process.platform because vscode-uri
+      // uses process.platform to determine if the OS is Windows.
+      if (!window.process.platform) {
+        const ua = navigator.userAgent || "";
+        window.process.platform =
+          ua.indexOf("Windows") >= 0
+            ? "win32"
+            : ua.indexOf("Macintosh") >= 0 || ua.indexOf("Mac OS") >= 0
+              ? "darwin"
+              : "linux";
+      }
+    </script>
 
     <link rel="icon" type="image/png" href="./antigravity-icon.png" />
     <link rel="stylesheet" href="./jetbox.css" />
@@ -64,7 +80,7 @@
     <!--
       Locked AGY UI load order (do not reorder):
       web_optimizations.js -> touch_model_menu.js -> theme_sync.js
-      -> bridge.core.js -> prism_bundle.js (defer) -> main.js
+      -> mobile_bridge.js -> bridge.core.js -> prism_bundle.js (defer) -> main.js
 
       bridge.cache.js was removed: main.js never referenced window.__agCache,
       and the fetch interceptor is an unnecessary failure surface. core's fetch
@@ -76,6 +92,7 @@
     <script src="./generated/patches/web_optimizations.js"></script>
     <script src="./generated/patches/touch_model_menu.js"></script>
     <script src="./generated/patches/theme_sync.js"></script>
+    <script src="./generated/patches/mobile_bridge.js"></script>
     <script src="./generated/bridge.core.js"></script>
     <script defer src="./prism_bundle.js"></script>
     <script defer src="./generated/main.js"></script>
