@@ -295,6 +295,18 @@ class TestMcpBrowserServer(unittest.TestCase):
         pages_after = json.loads(self._call_tool(15, "list_pages")["content"][0]["text"])["pages"]
         self.assertEqual(pages_after, [])
 
+    def test_blocked_vault_domains(self):
+        for blocked_url in (
+            "https://my.1password.com/vault",
+            "https://vault.bitwarden.eu/#/login",
+            "https://passwords.google.com/",
+        ):
+            res = self._call_tool(60, "navigate_page", {"type": "url", "url": blocked_url})
+            self.assertTrue(res["isError"], f"Expected block for {blocked_url}")
+            body = json.loads(res["content"][0]["text"])
+            self.assertFalse(body["ok"])
+            self.assertIn("blocked", body["error"].lower())
+
     def test_error_codes(self):
         self.assertEqual(
             self._rpc({"jsonrpc": "2.0", "id": 50, "method": "nope"})["error"]["code"],

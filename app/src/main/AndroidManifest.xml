@@ -79,9 +79,23 @@
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout|uiMode|density"
             android:windowSoftInputMode="adjustResize" />
 
-        <!-- No deep-link intent-filter: the core's OAuth success URL is left
-             untouched and the app never intercepts the browser handoff, so the
-             original login flow runs unmodified. -->
+        <!-- No wildcard deep-link intent-filter on MainActivity: OAuth browser
+             callbacks stay untouched. DeepLinkActivity handles only
+             antigravity://open?prompt=<text> via a strict host="open" filter. -->
+        <activity
+            android:name="com.agy.ui.DeepLinkActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="antigravity" android:host="open" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name="com.agy.ui.launcher.LauncherDarkActivity"
