@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - 'v*'
+    branches:
+      - dev
   workflow_dispatch:
     inputs:
       tag_name:
@@ -21,14 +23,6 @@ on:
       vendor_url:
         description: 'Optional direct URL to download vendor inputs archive (core, glibc, certs, seed, shims)'
         required: false
-      package_id:
-        description: 'Optional Android package ID override (blank = auto on non-main branches, com.agy on main/tags)'
-        required: false
-        default: ''
-      app_name:
-        description: 'Optional Android app label override (blank = auto)'
-        required: false
-        default: ''
 
 permissions:
   contents: write
@@ -97,75 +91,6 @@ jobs:
             tar -xzf vendor.tar.gz -C vendor
             export AGY_HOME="$PWD/vendor"
           fi
-
-      - name: Resolve Branch Package & Ports
-        env:
-          INPUT_PKG: ${{ github.event.inputs.package_id }}
-          INPUT_NAME: ${{ github.event.inputs.app_name }}
-          REF_NAME: ${{ github.ref_name }}
-          REF_FULL: ${{ github.ref }}
-        run: |
-          python3 - <<'PY'
-          import os, re
-
-          JAVA_KW = {
-              "abstract", "assert", "boolean", "break", "byte", "case", "catch", "char",
-              "class", "const", "continue", "default", "do", "double", "else", "enum",
-              "extends", "final", "finally", "float", "for", "goto", "if", "implements",
-              "import", "instanceof", "int", "interface", "long", "native", "new",
-              "package", "private", "protected", "public", "return", "short", "static",
-              "strictfp", "super", "switch", "synchronized", "this", "throw", "throws",
-              "transient", "try", "void", "volatile", "while", "true", "false", "null",
-          }
-
-          def sanitize_seg(raw):
-              s = re.sub(r"[^a-z0-9_]+", "_", raw.lower()).strip("_")
-              if not s or not s[0].isalpha():
-                  s = "b_" + s
-              s = s[:20].rstrip("_")
-              if s in JAVA_KW:
-                  s = "b_" + s
-              return s
-
-          ref_name = os.environ.get("REF_NAME", "").strip()
-          ref_full = os.environ.get("REF_FULL", "").strip()
-          input_pkg = os.environ.get("INPUT_PKG", "").strip()
-          input_name = os.environ.get("INPUT_NAME", "").strip()
-
-          pkg = ""
-          app_name = ""
-          port = ""
-          gw_port = ""
-
-          if input_pkg:
-              pkg = input_pkg
-              slug = sanitize_seg(pkg.split(".")[-1])
-              app_name = input_name or f"Antigravity ({slug})"
-              if pkg != "com.agy":
-                  port = "45158"
-                  gw_port = "45161"
-          elif not ref_full.startswith("refs/tags/v") and ref_name and ref_name != "main":
-              head = ref_name.split("/", 1)[0]
-              slug = sanitize_seg(head)
-              pkg = f"com.gravity.{slug}"
-              app_name = input_name or f"Antigravity ({slug})"
-              port = "45158"
-              gw_port = "45161"
-          elif input_name:
-              app_name = input_name
-
-          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
-              if pkg:
-                  f.write(f"AGY_PKG_OVERRIDE={pkg}\n")
-              if app_name:
-                  f.write(f"AGY_APP_NAME_OVERRIDE={app_name}\n")
-              if port:
-                  f.write(f"AGY_PORT_OVERRIDE={port}\n")
-              if gw_port:
-                  f.write(f"AGY_GATEWAY_PORT_OVERRIDE={gw_port}\n")
-
-          print(f"[CI] ref={ref_name!r} -> pkg={pkg or 'com.agy'}, name={app_name or 'Antigravity'}, ports={port or '45157'}/{gw_port or '45160'}")
-          PY
 
       - name: Build Standard Release APK (dist/antigravity.apk)
         run: |
