@@ -53,21 +53,20 @@ public final class CoreServerService extends Service {
         CoreRuntimeState.serverUrl = null;
 
         ForegroundNotification.start(this);
-        wakeLock = new WakeLockHolder();
-        wakeLock.acquire(this);
-
         openUrlWatcher = new OpenUrlWatcher(this);
-        openUrlWatcher.start();
-
         coreEventWatcher = new CoreEventWatcher(this);
-
-        mcpConfigWatcher = new com.agy.runtime.McpConfigWatcher(this, runtime);
-        mcpConfigWatcher.start();
 
         supervisor = new CoreProcessSupervisor(this, runtime, openUrlWatcher, coreEventWatcher, logBuffer,
                 this::onSupervisorTerminated);
         supervisor.setReadyListener(this::startBackgroundDaemonOnce);
         supervisor.start();
+
+        wakeLock = new WakeLockHolder();
+        wakeLock.acquire(this);
+        openUrlWatcher.start();
+
+        mcpConfigWatcher = new com.agy.runtime.McpConfigWatcher(this, runtime);
+        mcpConfigWatcher.start();
     }
 
     private void startBackgroundDaemonOnce() {
