@@ -280,6 +280,10 @@ public final class PluginCliWrapper {
                 GithubMcpInstaller.patchResolvConfIfNeeded(file);
             } else if (wrapIfNeeded(file, loader, libDir, preloadLseCompat)) {
                 wrapped++;
+            } else if (!shouldIgnoreFileName(file.getName())
+                    && !isSymlink(file)
+                    && isElf64Aarch64(file)) {
+                GithubMcpInstaller.patchResolvConfIfNeeded(file);
             }
         }
         return wrapped;
@@ -345,6 +349,22 @@ public final class PluginCliWrapper {
             if (!binary.exists() && real.exists()) {
                 real.renameTo(binary);
             }
+            return false;
+        }
+    }
+
+    /** Returns true if {@code file} is a 64-bit LE aarch64 ELF binary (static or dynamic). */
+    static boolean isElf64Aarch64(File file) {
+        if (file == null || !file.isFile() || file.length() < ELF64_EHDR_SIZE) {
+            return false;
+        }
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            byte[] ehdr = new byte[ELF64_EHDR_SIZE];
+            raf.readFully(ehdr);
+            return ehdr[0] == 0x7f && ehdr[1] == 'E' && ehdr[2] == 'L' && ehdr[3] == 'F'
+                    && ehdr[4] == 2 && ehdr[5] == 1
+                    && readU16LE(ehdr, 18) == EM_AARCH64;
+        } catch (IOException e) {
             return false;
         }
     }
